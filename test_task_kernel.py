@@ -17,7 +17,9 @@ from composite_krr.task_kernel import fit_task_kernel
 from main import main
 from run_config import KRRConfig
 from saved_model import SavedExactModel
-from search_random import _maybe_build_distance_cache, _maybe_build_nystrom_distance_cache
+from search_random import (
+    _maybe_build_distance_cache, _maybe_build_nystrom_distance_cache, staged_random_search_cv,
+)
 from target_scoring import make_target_scorer
 
 
@@ -101,6 +103,34 @@ class TaskKernelTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("torch"), "Torch unavailable")
     def test_torch_cached_matches_uncached_and_excludes_validation_labels(self):
         self.check_cache("pytorch")
+
+    def test_uncached_and_cached_grid_choose_zero_on_tied_folds(self):
+        y = np.zeros_like(self.y)
+        for cached in (False, True):
+            result = staged_random_search_cv(
+                self.estimator("exact", 0.), self.X, y, task_couplings=[1., 0., .5],
+                n_components=1, alpha_bounds=(.1, 1.), gamma_bounds=(.1, 1.),
+                n_iter_stage1=1, n_iter_stage2=1, n_iter_stage3=0, n_trials_bayesian=0,
+                scoring="neg_mean_absolute_error", cv=KFold(3), random_state=1,
+                n_jobs=1, distance_cache_n_jobs=1, use_distance_cache=cached,
+            )
+            self.assertEqual(result.best_params_["task_coupling"], 0.)
+            self.assertEqual(result.best_score_, 0.)
+            np.testing.assert_array_equal(result.best_estimator_.predict(self.X), y)
+
+    def test_configuration_round_trip_and_invalid_strengths(self):
+        data = {"descriptors": [{"id": "x", "path": "x.npy"}], "target": {"path": "y.npy"},
+                "split": {"mode": "random", "n_train": 10}, "output": {"directory": "out"}}
+        original = KRRConfig.from_mapping(data)
+        old_document = original.spec.model_dump(mode="json")
+        del old_document["model"]["mtl_mode"], old_document["search"]["task_couplings"]
+        self.assertEqual(original.canonical_json(), json.dumps(old_document, sort_keys=True, indent=2) + "\n")
+        coupled = original.with_overrides({"model.mtl_mode": "coupled"})
+        self.assertEqual(KRRConfig.from_mapping(json.loads(coupled.canonical_json())).sha256(), coupled.sha256())
+        self.assertNotEqual(coupled.sha256(), original.sha256())
+        for grid in [[], [.1], [0., 0.], [0., -.5], [0., 1.01], [0., float("nan")]]:
+            with self.subTest(grid=grid), self.assertRaises(ValueError):
+                coupled.with_overrides({"search.task_couplings": grid})
 
     def test_cli_switch_refit_and_saved_predictions(self):
         with TemporaryDirectory() as tmp:

@@ -10,16 +10,24 @@ run, use its full saved configuration and captured engine rather than filling
 omitted fields from today's defaults. New runs start independently; the evidence files are not a resumable
 optimizer checkpoint and are never imported from another model.
 
+With `model.mtl_mode="coupled"`, the kernel search is followed by a
+`Task coupling` stage. Its trial records contain the fixed input-kernel
+parameters, the tested `task_coupling`, and the per-fold scores. Its grid adds
+one evaluation per strength to the configured kernel search budget. See
+[multi-target learning](../README.md#multi-target-learning).
+
 ## Configuration
 
-All controls appear in `krr_cli.py template`, `krr_cli.py schema`, the bundled
-`config.json` and each run's frozen `resolved_config.json`. This example spells
-out the search defaults:
+The template, JSON schema and bundled `config.json` expose the search controls.
+Coupled runs record the mode and grid in `resolved_config.json`. Shared-kernel
+runs omit the default MTL fields from canonical JSON to preserve historical
+configuration digests. The example below shows the search defaults.
 
 ```json
 "search": {
   "seed": null,
   "history_batch_size": 32,
+  "task_couplings": [0, 0.25, 0.5, 0.75, 1],
   "alpha_bounds": [1e-9, 100.0],
   "gamma_bounds": [1e-9, 100.0],
   "gamma_prior_max_samples": 5000,

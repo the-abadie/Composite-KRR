@@ -334,15 +334,57 @@ axes after the first sample axis are flattened into target columns. For `.npz`
 targets, `target.name` may be one key containing a target vector/matrix, or a list of
 keys whose target columns are concatenated.
 
-Multi-target runs use one shared composite input kernel and solve all target
-columns in the same linear system:
+The default `model.mtl_mode="shared_kernel"` uses one composite input kernel and
+one ridge penalty. At fixed hyperparameters, each target's predictions depend
+only on its own training labels.
 
 ```text
 dual_coef = solve(K + alpha * I, Y)
 Y_pred = K_eval @ dual_coef
 ```
 
-The CPU and PyTorch cached-scoring paths both use this matrix right-hand side.
+Set `model.mtl_mode="coupled"` to let related properties contribute directly to
+each other's predictions. From the engine directory, the same switch is available
+on the command line. Set a distinct output directory for each comparison run.
+
+```bash
+.venv/bin/python main.py --config qm7b-pair.json --mtl-mode coupled
+```
+
+For example, these fields in a run configuration select two named arrays from
+a target NPZ and give their standardized errors equal weight in CV.
+
+```json
+{
+  "target": {"path": "qm7b-orbitals.npz", "name": ["ks-homo", "gw-homo"], "normalization": "standard"},
+  "model": {"mtl_mode": "coupled"},
+  "search": {"target_space": "transformed", "task_couplings": [0, 0.25, 0.5, 0.75, 1]}
+}
+```
+
+Coupled mode uses the task kernel `B = (1 − ρ) I + ρ R`. The identity term
+gives each target its own fitted component. The shared component uses the
+correlation matrix `R` of the transformed training targets, or their residuals
+when an affine baseline is enabled. Positive and negative correlations allow
+transfer in either direction. A constant training target has zero correlation
+with the other targets. With `ρ = 0` the model reproduces the shared-kernel fit
+at the same input hyperparameters.
+
+The existing search first selects the input-kernel weights, bandwidths and
+ridge penalty. A final inner-CV stage holds those fixed and tries each strength
+on the same folds, estimating `R` separately on each fold's training rows.
+The example shows the default grid. A custom grid accepts distinct values in
+`[0, 1]` and must include zero. Ties favor weaker coupling. The winning model
+refits on the full outer-training pool. A scalar target uses zero coupling.
+The search history records the fold scores for each strength, and
+`run_metrics.json` records the selected strength and final matrix in target-name
+order under `multi_target`. Use separately tuned single-target runs on the same
+splits to measure the benefit against independent model selection.
+
+Exact and Nyström models support coupling with NumPy and PyTorch, including
+cached CV. For a fixed-strength fit through the estimator API, pass
+`task_coupling=ρ` to `CompositeKRREstimator` or `CompositeNystromKRREstimator`.
+
 Feature preprocessing and target transforms (including a separate standard
 scaling mean/scale for each target column) are fitted on each CV training fold.
 Search scores use sklearn's default multi-output aggregation for the selected
@@ -457,6 +499,11 @@ Run a saved configuration directly:
 ```bash
 .venv/bin/python main.py --config /absolute/path/to/run.json
 ```
+
+For multi-output regression, `--mtl-mode shared_kernel` or `--mtl-mode coupled`
+overrides `model.mtl_mode` for that run. Frozen studies can set the same field in
+the configuration or through the generic study override. See
+[multi-target learning](#multi-target-learning).
 
 Without `--config`, `main.py` reads the `config.json` beside the script. Importing
 `main` does not start a run. `config.py` is retained only as historical reference;
