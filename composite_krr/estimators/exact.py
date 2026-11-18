@@ -36,8 +36,10 @@ class CompositeKRREstimator(BaseEstimator, RegressorMixin):
         pytorch_device: str | None = "auto",
         pytorch_predict_batch_size: int = 2048,
         linear_baseline=None,
+        task_coupling=0.0,
     ):
         self.alpha = alpha
+        self.task_coupling = task_coupling
         self.gammas = gammas
         self.kernel_weights = kernel_weights
         self.kernel_products = kernel_products
@@ -136,6 +138,7 @@ class CompositeKRREstimator(BaseEstimator, RegressorMixin):
                 kernel_products=products,
                 product_weights=weights[n_blocks:],
                 alpha=self.alpha,
+                task_coupling=self.task_coupling,
                 dtype=compute_dtype,
                 device=self.pytorch_device,
                 predict_batch_size=self.pytorch_predict_batch_size,
@@ -146,6 +149,7 @@ class CompositeKRREstimator(BaseEstimator, RegressorMixin):
                 kernel_products=products,
                 product_weights=weights[n_blocks:],
                 alpha=self.alpha,
+                task_coupling=self.task_coupling,
                 dtype=compute_dtype,
             )
         self.model_.fit(X_blocks_t, y_array)

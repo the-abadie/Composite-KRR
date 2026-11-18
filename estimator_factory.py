@@ -30,6 +30,7 @@ def make_composite_krr_regressor(
     nystrom_batch_size: int = 2048,
     nystrom_eigenvalue_floor: float = 1e-12,
     linear_baseline=None,
+    task_coupling=0.0,
 ):
     backend = normalize_krr_backend(krr_backend)
     if backend == "exact":
@@ -46,6 +47,7 @@ def make_composite_krr_regressor(
             pytorch_device=pytorch_device,
             pytorch_predict_batch_size=pytorch_predict_batch_size,
             linear_baseline=linear_baseline,
+            task_coupling=task_coupling,
         )
 
     if linear_baseline is not None:
@@ -60,6 +62,7 @@ def make_composite_krr_regressor(
         normalize_kernel_weights=normalize_kernel_weights,
         compute_dtype=compute_dtype,
         n_landmarks=nystrom_n_landmarks,
+        task_coupling=task_coupling,
         landmark_selection=nystrom_landmark_selection,
         random_state=random_state,
         backend=nystrom_backend,

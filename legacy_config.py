@@ -12,6 +12,7 @@ FIELDS = {
     "Y_PATH": "target.path", "Y_NAME": "target.name", "Y_NORM": "target.normalization",
     "OUTPUT_DIR": "output.directory", "OVERWRITE_OK": "output.overwrite",
     "KRR_BACKEND": "model.backend",
+    "KRR_MTL_MODE": "model.mtl_mode", "KRR_TASK_COUPLINGS": "search.task_couplings",
     "KRR_ALPHA_BOUNDS": "search.alpha_bounds", "KRR_GAMMA_BOUNDS": "search.gamma_bounds",
     "KRR_RANDOM_SEARCH_STAGE1": "search.random.stage1",
     "KRR_RANDOM_SEARCH_STAGE2": "search.random.stage2",

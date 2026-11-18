@@ -165,6 +165,15 @@ def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
             if path.name in {"search_history.jsonl", "search_summary.json"}:
                 report["artifacts"][str(path.relative_to(output))] = file_record(path)
     regressor = getattr(getattr(search_result, "best_estimator_", None), "regressor_", None)
+    if spec.model.mtl_mode == "coupled":
+        model = getattr(regressor, "model_", regressor)
+        task_kernel = model.task_kernel_
+        report["multi_target"] = {
+            "mode": "coupled", "strength": search_result.best_params_["regressor__task_coupling"],
+            "target_names": target_names,
+            "task_kernel": (np.eye(len(target_names)) if task_kernel is None else task_kernel).tolist(),
+            "fit_scope": "outer training/CV pool, after target transform and optional baseline",
+        }
     transformed_counts = getattr(regressor, "transformed_feature_counts_", None)
     if transformed_counts is not None:
         report["kernel_features"] = sum(transformed_counts)

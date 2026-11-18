@@ -114,6 +114,7 @@ class NystromConfig(ConfigModel):
 class ModelConfig(ConfigModel):
     backend: Literal["exact", "nystrom"] = "exact"
     nystrom: NystromConfig = Field(default_factory=NystromConfig)
+    mtl_mode: Literal["shared_kernel", "coupled"] = Field(default="shared_kernel", description="Multi-target model; coupled selects task correlation shrinkage by inner CV.")
     linear_baseline: Text | None = Field(default=None, description="Descriptor ID for a fold-fitted affine baseline; exact KRR fits residuals.")
 
 
@@ -168,6 +169,18 @@ class SearchConfig(ConfigModel):
     refine_decades: PositiveFloat = 1.0
     top_k_padding_decades: PositiveFloat = 0.5
     stage3_weight_concentration: PositiveFloat = 25.0
+    task_couplings: Annotated[list[Annotated[float, Field(ge=0, le=1)]], Field(min_length=1)] = Field(
+        default_factory=lambda: [0., 0.25, 0.5, 0.75, 1.],
+        description="Coupled MTL strengths, including zero (independent outputs at fixed kernel settings).",
+    )
+
+    @field_validator("task_couplings")
+    @classmethod
+    def coupling_grid(cls, values):
+        if 0 not in values or len(values) != len(set(values)):
+            raise ValueError("search.task_couplings must contain zero and have distinct strengths.")
+        return values
+
     alpha_bounds: Bounds = Field(default_factory=lambda: [1e-9, 1e2])
     gamma_bounds: Bounds | Annotated[list[Bounds], Field(min_length=1)] = Field(default_factory=lambda: [1e-9, 1e2])
     random: RandomSearchConfig = Field(default_factory=RandomSearchConfig)

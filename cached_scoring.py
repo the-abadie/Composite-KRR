@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from dataclasses import replace
 
 import numpy as np
 from joblib import Parallel, delayed
@@ -7,6 +8,7 @@ from numpy.typing import NDArray
 from sklearn.base import clone
 from threadpoolctl import threadpool_limits
 from composite_krr.estimator_inputs import normalize_compute_backend, resolve_kernel_hyperparameters
+from composite_krr.task_kernel import fit_task_kernel
 from kernel_mixing import resolve_kernel_products
 
 from kernel_cache import (
@@ -21,6 +23,20 @@ from nystrom_cache import (
     score_candidates_from_nystrom_cache_numpy,
     score_candidates_from_nystrom_cache_pytorch,
 )
+
+
+def candidate_task_coupling(estimator, params):
+    default = getattr(extract_regressor(estimator), "task_coupling", 0.)
+    return params.get("regressor__task_coupling", params.get("task_coupling", default))
+
+
+def cache_with_task_coupling(cache, strength):
+    """Reuse all input distances; fit each task kernel on its fold training labels."""
+    if cache is None or cache.task_coupling == strength:
+        return cache
+    folds = [replace(fold, task_kernel=fit_task_kernel(fold.y_train_transformed, strength))
+             for fold in cache.folds]
+    return replace(cache, folds=folds, task_coupling=strength)
 
 
 def resolve_candidate_hyperparameter_arrays(
@@ -68,6 +84,8 @@ def resolve_candidate_params(
     regressor = extract_regressor(candidate)
     if getattr(regressor, "linear_baseline", None) != getattr(cache, "linear_baseline", None):
         raise ValueError("Candidate linear_baseline must match the distance cache.")
+    if getattr(regressor, "task_coupling", 0.) != cache.task_coupling:
+        raise ValueError("Candidate task_coupling must match the scoring cache.")
     products = resolve_kernel_products(getattr(regressor, "kernel_products", None), cache.n_components)
     if products != resolve_kernel_products(cache.kernel_products, cache.n_components):
         raise ValueError("Candidate kernel_products must match the distance cache layout.")
@@ -86,6 +104,7 @@ def score_estimator_params_from_cache_numpy(
     n_jobs: int | None = None,
     blas_threads: int | None = None,
 ) -> NDArray:
+    cache = cache_with_task_coupling(cache, candidate_task_coupling(estimator, params))
     alphas, gammas, weights = resolve_candidate_hyperparameter_arrays(
         estimator,
         [params],
@@ -113,6 +132,7 @@ def score_estimator_params_from_cache_pytorch(
     dtype=None,
     candidate_batch_size: int = 1,
 ) -> NDArray:
+    cache = cache_with_task_coupling(cache, candidate_task_coupling(estimator, params))
     alphas, gammas, weights = resolve_candidate_hyperparameter_arrays(
         estimator,
         [params],

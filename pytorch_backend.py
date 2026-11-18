@@ -26,6 +26,7 @@ from kernel_cache import (
     inverse_transform_target,
     score_predictions,
 )
+from composite_krr.task_kernel import solve_task_kernel
 from kernel_mixing import mix_kernel_terms, resolve_kernel_products
 from target_utils import as_target_matrix
 
@@ -43,6 +44,7 @@ class TorchFoldDistanceCache:
     y_validation_torch: Any
     target_transformer: object | None
     baseline_validation: Any = None
+    task_kernel: NDArray | None = None
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,7 @@ class TorchDistanceCache:
     dtype: Any
     kernel_products: tuple = ()
     linear_baseline: str | None = None
+    task_coupling: float = 0.0
 
     @property
     def n_components(self) -> int:
@@ -97,6 +100,7 @@ def distance_cache_to_pytorch(
         names=list(cache.names),
         kernel_products=cache.kernel_products,
         linear_baseline=cache.linear_baseline,
+        task_coupling=cache.task_coupling,
         kernel_types=list(cache.kernel_types),
         normalizations=list(cache.normalizations),
         pca_components=list(cache.pca_components),
@@ -142,6 +146,7 @@ def _fold_distance_cache_to_pytorch(
             dtype=dtype,
         ),
         y_validation=y_validation,
+        task_kernel=fold.task_kernel,
         y_validation_torch=as_torch_tensor(
             y_validation,
             torch=torch,
@@ -549,13 +554,16 @@ def _predict_batch_from_torch_fold(
         kernel_types=kernel_types,
         kernel_products=kernel_products,
     )
-    K_train.diagonal(dim1=-2, dim2=-1).add_(alphas_t[:, None])
 
     y_train = fold.y_train_transformed
     if y_train.ndim == 1:
         y_train = y_train.reshape(-1, 1)
     rhs = y_train.unsqueeze(0).expand(K_train.shape[0], -1, -1).contiguous()
-    dual_coef = _cholesky_solve_spd_batch(K_train, rhs)
+    if fold.task_kernel is None:
+        K_train.diagonal(dim1=-2, dim2=-1).add_(alphas_t[:, None])
+        dual_coef = _cholesky_solve_spd_batch(K_train, rhs)
+    else:
+        dual_coef = solve_task_kernel(K_train, rhs, alphas_t[:, None, None], fold.task_kernel)
 
     K_validation = composite_kernel_from_distances_pytorch(
         fold.validation_train_distances,

@@ -29,6 +29,8 @@ from composite_krr.bandwidth import (
 from kernel_mixing import kernel_term_count
 from composite_krr.estimators import CompositeKRREstimator as CompositeKRREstimator  # Historical import path
 from cached_scoring import (
+    cache_with_task_coupling,
+    candidate_task_coupling,
     normalize_cached_scoring_backend,
     resolve_candidate_hyperparameter_arrays,
     score_candidates_from_cache,
@@ -156,11 +158,6 @@ class CachedRandomSearchCV:
         if not candidates:
             raise ValueError("ParameterSampler produced no candidates.")
 
-        alphas, gammas, weights = resolve_candidate_hyperparameter_arrays(
-            self.estimator,
-            candidates,
-            self.distance_cache,
-        )
         batch_size = len(candidates)
         if self.stage_recorder is not None:
             requested = self.stage_recorder.parent.settings["history_batch_size"]
@@ -171,14 +168,7 @@ class CachedRandomSearchCV:
             stop = min(len(candidates), start + batch_size)
             scoring_started = perf_counter()
             try:
-                scores = score_candidates_from_cache(
-                    alphas=alphas[start:stop], gammas=gammas[start:stop], weights=weights[start:stop],
-                    cache=self.distance_cache, scoring=self.scoring, backend=self.cached_scoring_backend,
-                    n_jobs=self.n_jobs, blas_threads=self.blas_threads,
-                    pytorch_device=self.pytorch_device, pytorch_devices=self.pytorch_devices,
-                    pytorch_dtype=_cache_distance_dtype(self.distance_cache),
-                    pytorch_candidate_batch_size=self.pytorch_candidate_batch_size,
-                )
+                scores = self._score_batch(candidates[start:stop])
             except Exception as exc:
                 if self.stage_recorder is not None:
                     self.stage_recorder.failed_batch(candidates[start:stop], exc,
@@ -258,6 +248,27 @@ class CachedRandomSearchCV:
 
         return self
 
+    def _score_batch(self, candidates):
+        # Coupling changes fold-local output kernels, never the input distances.
+        groups = {}
+        for i, params in enumerate(candidates):
+            strength = candidate_task_coupling(self.estimator, params)
+            groups.setdefault(strength, []).append(i)
+        scores = np.empty((len(candidates), len(self.distance_cache.folds)))
+        for strength, indices in groups.items():
+            cache = cache_with_task_coupling(self.distance_cache, strength)
+            alphas, gammas, weights = resolve_candidate_hyperparameter_arrays(
+                self.estimator, [candidates[i] for i in indices], cache)
+            scores[indices] = score_candidates_from_cache(
+                alphas=alphas, gammas=gammas, weights=weights, cache=cache,
+                scoring=self.scoring, backend=self.cached_scoring_backend,
+                n_jobs=self.n_jobs, blas_threads=self.blas_threads,
+                pytorch_device=self.pytorch_device, pytorch_devices=self.pytorch_devices,
+                pytorch_dtype=_cache_distance_dtype(cache),
+                pytorch_candidate_batch_size=self.pytorch_candidate_batch_size,
+            )
+        return scores
+
 
 @dataclass(frozen=True)
 class StagedRandomSearchResult:
@@ -269,6 +280,7 @@ class StagedRandomSearchResult:
     bayesian_stage: BayesianSearchResult | None = None
     final_estimator_: object | None = None
     search_evidence_: dict | None = None
+    coupling_stage: object | None = None
 
     @property
     def stages(self) -> tuple[object, ...]:
@@ -283,7 +295,7 @@ class StagedRandomSearchResult:
         return _best_search_stage(
             [
                 stage
-                for stage in (*self.stages, self.bayesian_stage)
+                for stage in (*self.stages, self.bayesian_stage, self.coupling_stage)
                 if stage is not None
             ]
         )
@@ -524,6 +536,7 @@ def staged_random_search_cv(
     history_batch_size: int = 32,
     search_output_dir=None,
     search_context: dict | None = None,
+    task_couplings=None,
     cached_scoring_backend: str = "numpy",
     pytorch_device: str | None = "auto",
     pytorch_devices=None,
@@ -580,6 +593,14 @@ def staged_random_search_cv(
         "random_candidate_batch_size": pytorch_candidate_batch_size,
         "bayesian_batch_size": bayesian_batch_size,
     }
+    if task_couplings is not None:
+        task_couplings = sorted(task_couplings)
+        if (not task_couplings or task_couplings[0] != 0 or len(task_couplings) != len(set(task_couplings))
+                or not all(np.isfinite(s) and 0 <= s <= 1 for s in task_couplings)):
+            raise ValueError("task_couplings must be distinct strengths in [0, 1] including zero.")
+        if getattr(extract_regressor(estimator), "task_coupling", 0.) != 0:
+            raise ValueError("The coupling grid requires an uncoupled starting estimator.")
+        settings["task_couplings"] = task_couplings
     manager = (SearchJournal(search_output_dir, settings=settings, context=search_context)
                if search_output_dir is not None else nullcontext(None))
     with manager as journal:
@@ -667,6 +688,8 @@ def staged_random_search_cv(
             journal=journal,
         )
 
+        scoring_distance_cache = cache_with_task_coupling(
+            scoring_distance_cache, getattr(regressor, "task_coupling", 0.))
         stage1_estimator = _clone_with_params(
             estimator,
             prefix=prefix,
@@ -931,6 +954,27 @@ def staged_random_search_cv(
             prefix=prefix,
             n_components=n_components,
         )
+        coupling_stage = None
+        if task_couplings is not None:
+            # Scalar targets have no cross-task covariance.
+            strengths = task_couplings if np.asarray(y).reshape(len(y), -1).shape[1] > 1 else [0.]
+            start = perf_counter()
+            coupling_stage = _fit_search(
+                clone(estimator).set_params(**final_params), X, y,
+                param_distributions={f"{prefix}task_coupling": strengths},
+                n_iter=len(strengths), scoring=scoring, cv=cv, random_state=random_state,
+                n_jobs=n_jobs, blas_threads=random_search_blas_threads, refit=False,
+                stage_name="Task coupling", journal=journal, n_components=n_components,
+                distance_cache=scoring_distance_cache, cached_scoring_backend=cached_scoring_backend,
+                pytorch_device=pytorch_device, pytorch_devices=pytorch_devices,
+                pytorch_candidate_batch_size=pytorch_candidate_batch_size,
+            )
+            timings.append((start, perf_counter(), "Training: Task Coupling"))
+            selected_stage = _best_search_stage([selected_stage, coupling_stage])
+            final_params[f"{prefix}task_coupling"] = (
+                coupling_stage.best_params_[f"{prefix}task_coupling"] if selected_stage is coupling_stage else 0.)
+        elif getattr(regressor, "task_coupling", 0.):
+            final_params[f"{prefix}task_coupling"] = regressor.task_coupling
         if refit:
             distance_cache = None
             scoring_distance_cache = None
@@ -962,6 +1006,7 @@ def staged_random_search_cv(
             bayesian_stage=bayesian_stage,
             timings=timings,
             final_estimator_=final_estimator,
+            coupling_stage=coupling_stage,
         )
 
 
@@ -1040,11 +1085,12 @@ def _random_stage_observations(stages, *, n_components, prefix):
     return observations
 
 
-def _fit_search(estimator, X, y, *, journal=None, **kwargs):
+def _fit_search(estimator, X, y, *, journal=None, n_components=None, **kwargs):
     stage = None
     if journal is not None:
         distributions = kwargs["param_distributions"]
-        n_components = len(next(v.bounds for v in distributions.values() if hasattr(v, "bounds")))
+        if n_components is None:
+            n_components = len(next(v.bounds for v in distributions.values() if hasattr(v, "bounds")))
         stage = journal.stage(kwargs["stage_name"], requested_trials=kwargs["n_iter"],
                               bounds={k: describe_distribution(v) for k, v in distributions.items()},
                               estimator=estimator, n_components=n_components)

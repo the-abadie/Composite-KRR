@@ -34,6 +34,7 @@ from kernels import (
 )
 from composite_krr.estimators.nystrom import select_landmark_indices
 from preprocess import make_data_preprocessor
+from composite_krr.task_kernel import solve_task_kernel
 from target_utils import as_target_array, as_target_matrix
 
 
@@ -55,6 +56,7 @@ class NystromFoldDistanceCache:
     target_transformer: object | None
     batch_size: int
     eigenvalue_floor: float
+    task_kernel: NDArray | None = None
 
     @property
     def train_distances(self) -> list[object]:
@@ -103,6 +105,7 @@ class NystromDistanceCache:
     memory_budget_nbytes: int | None
     n_jobs: int
     kernel_products: tuple = ()
+    task_coupling: float = 0.0
 
     @property
     def n_components(self) -> int:
@@ -584,6 +587,7 @@ def nystrom_cache_to_pytorch(
         folds=folds,
         names=list(cache.names),
         kernel_products=cache.kernel_products,
+        task_coupling=cache.task_coupling,
         kernel_types=list(cache.kernel_types),
         normalizations=list(cache.normalizations),
         pca_components=list(cache.pca_components),
@@ -629,6 +633,7 @@ def _nystrom_fold_to_pytorch(fold, *, torch, device, dtype):
         ),
         y_validation=y_validation,
         target_transformer=fold.target_transformer,
+        task_kernel=fold.task_kernel,
         batch_size=fold.batch_size,
         eigenvalue_floor=fold.eigenvalue_floor,
     )
@@ -864,7 +869,7 @@ def predict_fold_from_nystrom_cache_numpy(
     )
     rank = normalizer.shape[1]
     y_train = as_target_matrix(fold.y_train_transformed)
-    A = np.eye(rank, dtype=normalizer.dtype) * alpha
+    A = np.eye(rank, dtype=normalizer.dtype) * (alpha if fold.task_kernel is None else 0.)
     B = np.zeros((rank, y_train.shape[1]), dtype=normalizer.dtype)
 
     for start, stop in _batch_slices(y_train.shape[0], fold.batch_size):
@@ -880,7 +885,7 @@ def predict_fold_from_nystrom_cache_numpy(
         A += Phi.T @ Phi
         B += Phi.T @ y_train[start:stop]
 
-    beta = np.linalg.solve(A, B)
+    beta = np.linalg.solve(A, B) if fold.task_kernel is None else solve_task_kernel(A, B, alpha, fold.task_kernel)
     n_validation = len(fold.validation_indices)
     y_pred = np.empty((n_validation, y_train.shape[1]), dtype=normalizer.dtype)
     for start, stop in _batch_slices(n_validation, fold.batch_size):
@@ -1025,7 +1030,7 @@ def predict_fold_from_nystrom_cache_pytorch(
         y_train = fold.y_train_transformed
         if y_train.ndim == 1:
             y_train = y_train.reshape(-1, 1)
-        A = torch.eye(rank, dtype=normalizer.dtype, device=device) * alpha
+        A = torch.eye(rank, dtype=normalizer.dtype, device=device) * (alpha if fold.task_kernel is None else 0.)
         B = torch.zeros((rank, y_train.shape[1]), dtype=normalizer.dtype, device=device)
 
         for start, stop in _batch_slices(y_train.shape[0], fold.batch_size):
@@ -1041,7 +1046,7 @@ def predict_fold_from_nystrom_cache_pytorch(
             A += Phi.T @ Phi
             B += Phi.T @ y_train[start:stop]
 
-        beta = torch.linalg.solve(A, B)
+        beta = torch.linalg.solve(A, B) if fold.task_kernel is None else solve_task_kernel(A, B, alpha, fold.task_kernel)
         n_validation = len(fold.validation_indices)
         y_pred = np.empty((n_validation, y_train.shape[1]), dtype=float)
         for start, stop in _batch_slices(n_validation, fold.batch_size):

@@ -24,10 +24,14 @@ class SavedExactModel:
             raise ValueError("backend must be numpy or pytorch")
         self.dtype = np.dtype(spec.execution.dtype)
         y = np.asarray(train_targets, dtype=self.dtype)
-        if y.ndim != 1 or not len(y) or not np.isfinite(y).all():
-            raise ValueError("Saved inference currently requires finite scalar targets")
-        coef = np.asarray(coefficients, dtype=self.dtype).reshape(-1, 1)
-        if coef.shape != (len(y), 1) or not np.isfinite(coef).all():
+        if y.ndim not in (1, 2) or not y.size or not np.isfinite(y).all():
+            raise ValueError("Saved inference requires finite scalar or multi-output targets")
+        self.scalar_target = y.ndim == 1
+        targets = y.reshape(len(y), -1)
+        coef = np.asarray(coefficients, dtype=self.dtype)
+        if coef.ndim == 1:
+            coef = coef[:, None]
+        if coef.shape != targets.shape or not np.isfinite(coef).all():
             raise ValueError("Invalid saved coefficients")
         names = [d.id for d in spec.descriptors]
         products = resolve_kernel_products(
@@ -57,7 +61,7 @@ class SavedExactModel:
             self.train_blocks.append(np.asarray(transform.fit_transform(block), dtype=self.dtype))
             self.transforms.append(transform)
         self.target_transform = make_target_preprocessor(spec.target.normalization)
-        self.target_transform.fit(y.reshape(-1, 1))
+        self.target_transform.fit(targets)
         self.coefficients = coef
         self.backend = backend
         if backend == "pytorch":
@@ -95,7 +99,7 @@ class SavedExactModel:
                     kernel_products=self.model.kernel_products, product_weights=self.model.product_weights,
                 )
                 pred = (kernel @ self.coef_tensor).cpu().numpy()
-        pred = self.target_transform.inverse_transform(pred).ravel()
+        pred = self.target_transform.inverse_transform(pred)
         if not np.isfinite(pred).all():
             raise ValueError("Non-finite saved-model predictions")
-        return pred
+        return pred.ravel() if getattr(self, "scalar_target", True) else pred

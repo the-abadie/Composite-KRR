@@ -89,6 +89,7 @@ def offset_bayesian_search_history(
     iteration_offset: int,
     initial_best_score: float = -np.inf,
     initial_best_validation_error: float = np.inf,
+    stage_name: str = "Bayesian",
 ) -> list[dict]:
     offset_history = []
     best_score = initial_best_score
@@ -98,7 +99,7 @@ def offset_bayesian_search_history(
         stage_iteration = record["iteration"]
         offset_record = dict(record)
         offset_record["stage_improved"] = offset_record["improved"]
-        offset_record["stage"] = "Bayesian"
+        offset_record["stage"] = stage_name
         offset_record["stage_iteration"] = stage_iteration
         offset_record["iteration"] = iteration_offset + stage_iteration
         improved = offset_record["mean_test_score"] > best_score
@@ -537,6 +538,19 @@ def plot_random_search_validation_error(
             label=f"Bayesian best {y_label.lower()}",
         )
 
+    coupling_stage = getattr(search_result, "coupling_stage", None)
+    if coupling_stage is not None:
+        previous = plot_history[-1]
+        coupling_history = offset_bayesian_search_history(
+            coupling_stage.search_history_, iteration_offset=previous["iteration"],
+            initial_best_score=previous["best_mean_test_score"],
+            initial_best_validation_error=previous["best_validation_error"],
+            stage_name="Task coupling",
+        )
+        ax.plot([previous["iteration"], *[row["iteration"] for row in coupling_history]],
+                [previous["best_validation_error"], *[row["best_validation_error"] for row in coupling_history]],
+                marker="o", linewidth=1, label=f"Coupling best {y_label.lower()}")
+        plot_history += coupling_history
     ax.set_xlim(0.5, plot_history[-1]["iteration"] + 0.5)
     _annotate_stage_boundaries(ax, plot_history)
     ax.set_title("Search Validation Error")

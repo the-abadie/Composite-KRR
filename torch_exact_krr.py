@@ -8,6 +8,7 @@ from numpy.typing import ArrayLike, NDArray
 from class_CompositeKRR import KernelComponent
 from composite_krr.torch_runtime import resolve_torch as _resolve_torch
 from kernels import distance_spec_for_kernel
+from composite_krr.task_kernel import fit_task_kernel, solve_task_kernel
 from kernel_mixing import mix_kernel_terms, resolve_kernel_products, validate_kernel_parameters
 from target_utils import as_target_array, as_target_matrix, maybe_squeeze_single_target
 
@@ -26,6 +27,7 @@ class CompositeTorchKRR:
         predict_batch_size: int = 2048,
         kernel_products=None,
         product_weights=None,
+        task_coupling=0.0,
     ):
         if alpha <= 0:
             raise ValueError(f"alpha must be positive, got {alpha}.")
@@ -34,6 +36,7 @@ class CompositeTorchKRR:
 
         self.components = list(components) if components is not None else []
         self.alpha = alpha
+        self.task_coupling = task_coupling
         self.dtype = np.dtype(dtype)
         self.device = device
         self.predict_batch_size = predict_batch_size
@@ -73,18 +76,21 @@ class CompositeTorchKRR:
                 product_weights=self.product_weights,
                 torch=torch,
             )
-            K.diagonal().add_(float(self.alpha))
-            factor, info = torch.linalg.cholesky_ex(
-                K,
-                upper=False,
-                check_errors=False,
-            )
-            if bool(torch.any(info != 0).item()):
-                raise np.linalg.LinAlgError(
-                    "PyTorch Cholesky factorization failed for final exact KRR fit."
+            self.task_kernel_ = fit_task_kernel(y_matrix, self.task_coupling)
+            if self.task_kernel_ is None:
+                K.diagonal().add_(float(self.alpha))
+                factor, info = torch.linalg.cholesky_ex(
+                    K,
+                    upper=False,
+                    check_errors=False,
                 )
-            dual_coef = torch.cholesky_solve(y_tensor, factor, upper=False)
-            del K, factor
+                if bool(torch.any(info != 0).item()):
+                    raise np.linalg.LinAlgError(
+                        "PyTorch Cholesky factorization failed for final exact KRR fit."
+                    )
+                dual_coef = torch.cholesky_solve(y_tensor, factor, upper=False)
+            else:
+                dual_coef = solve_task_kernel(K, y_tensor, self.alpha, self.task_kernel_)
 
         self.X_train_tensors_ = X_train_tensors
         self.dual_coef_tensor_ = dual_coef

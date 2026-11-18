@@ -6,6 +6,7 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.linalg import solve
 from sklearn.metrics.pairwise import pairwise_kernels
 
+from composite_krr.task_kernel import fit_task_kernel, solve_task_kernel
 from kernel_mixing import mix_kernel_terms, resolve_kernel_products, validate_kernel_parameters
 from target_utils import as_target_array, as_target_matrix, maybe_squeeze_single_target
 
@@ -42,12 +43,14 @@ class CompositeKRR:
         dtype: np.dtype | type | str = np.float64,
         kernel_products=None,
         product_weights=None,
+        task_coupling=0.0,
     ):
         if alpha <= 0:
             raise ValueError(f"alpha must be positive, got {alpha}.")
 
         self.components = list(components) if components is not None else []
         self.alpha = alpha
+        self.task_coupling = task_coupling
         self.dtype = np.dtype(dtype)
         self.kernel_products = resolve_kernel_products(kernel_products, len(self.components))
         self.product_weights = (
@@ -69,12 +72,17 @@ class CompositeKRR:
         X_train_blocks = self._prepare_blocks(X_blocks, n_samples=n_samples)
 
         K = self._composite_kernel(X_train_blocks, X_train_blocks)
-        K[np.diag_indices_from(K)] += self.alpha
+        self.task_kernel_ = fit_task_kernel(y_matrix, self.task_coupling)
+        if self.task_kernel_ is None:
+            K[np.diag_indices_from(K)] += self.alpha
+            dual_coef = solve(K, y_matrix, assume_a="pos")
+        else:
+            dual_coef = solve_task_kernel(K, y_matrix, self.alpha, self.task_kernel_)
 
         self.X_train_blocks_ = X_train_blocks
         self.y_train_ = y_matrix
         self.target_was_1d_ = y_array.ndim == 1
-        self.dual_coef_ = solve(K, y_matrix, assume_a="pos")
+        self.dual_coef_ = dual_coef
 
         return self
 

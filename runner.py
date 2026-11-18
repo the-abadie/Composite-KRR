@@ -205,11 +205,13 @@ def _execute(spec):
             "hyperparameter search will refit every candidate/fold through sklearn."
         )
 
+    task_couplings = spec.search.task_couplings if spec.model.mtl_mode == "coupled" else None
     search_result = staged_random_search_cv(
         estimator,
         X_train_val,
         y_train_val,
         n_components=DESCRIPTOR_ORDER,
+        task_couplings=task_couplings,
         alpha_bounds=spec.search.alpha_bounds,
         gamma_bounds=spec.search.gamma_bounds,
         n_iter_stage1=spec.search.random.stage1,
@@ -380,6 +382,7 @@ def _execute(spec):
             scoring=scoring,
             cv=cv,
             search_kwargs={
+                "task_couplings": task_couplings,
                 "alpha_bounds": spec.search.alpha_bounds,
                 "gamma_bounds": spec.search.gamma_bounds,
                 "n_iter_stage1": spec.search.random.stage1,

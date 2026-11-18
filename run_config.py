@@ -179,7 +179,14 @@ class KRRConfig:
         get_scorer("neg_root_mean_squared_error" if spec.search.scoring == "rmse" else spec.search.scoring)
 
     def canonical_json(self):
-        return json.dumps(self.spec.model_dump(mode="json"), sort_keys=True, indent=2, allow_nan=False) + "\n"
+        document = self.spec.model_dump(mode="json")
+        # Preserve the digest of existing resolved, shared-kernel configurations.
+        if self.spec.model.mtl_mode == "shared_kernel":
+            document["model"].pop("mtl_mode")
+            default_grid = type(self.spec.search).model_fields["task_couplings"].get_default(call_default_factory=True)
+            if document["search"]["task_couplings"] == default_grid:
+                document["search"].pop("task_couplings")
+        return json.dumps(document, sort_keys=True, indent=2, allow_nan=False) + "\n"
 
     def sha256(self):
         return hashlib.sha256(self.canonical_json().encode()).hexdigest()

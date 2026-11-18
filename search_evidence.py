@@ -60,8 +60,10 @@ def candidate_parameters(estimator, candidate, n_components):
     weights = np.asarray(weights, dtype=float)
     if getattr(regressor, "normalize_kernel_weights", False):
         weights = weights / weights.sum()
-    return {"alpha": values[prefix + "alpha"], "gammas": gammas,
-            "kernel_weights": weights}
+    result = {"alpha": values[prefix + "alpha"], "gammas": gammas, "kernel_weights": weights}
+    if prefix + "task_coupling" in candidate or values.get(prefix + "task_coupling", 0.):
+        result["task_coupling"] = values[prefix + "task_coupling"]
+    return result
 
 
 class SearchJournal:

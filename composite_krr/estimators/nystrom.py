@@ -5,6 +5,7 @@ import numpy as np
 from numpy.typing import NDArray
 from sklearn.base import BaseEstimator, RegressorMixin
 
+from composite_krr.task_kernel import fit_task_kernel, solve_task_kernel
 from kernel_mixing import mix_kernel_terms, resolve_kernel_products
 from composite_krr.estimator_inputs import (
     resolve_kernel_hyperparameters,
@@ -31,6 +32,7 @@ class CompositeNystromKRREstimator(BaseEstimator, RegressorMixin):
         self,
         *,
         alpha=1.0,
+        task_coupling=0.0,
         gammas=None,
         kernel_weights=None,
         kernel_products=None,
@@ -50,6 +52,7 @@ class CompositeNystromKRREstimator(BaseEstimator, RegressorMixin):
         eigenvalue_floor=1e-12,
     ):
         self.alpha = alpha
+        self.task_coupling = task_coupling
         self.gammas = gammas
         self.kernel_weights = kernel_weights
         self.kernel_products = kernel_products
@@ -86,6 +89,7 @@ class CompositeNystromKRREstimator(BaseEstimator, RegressorMixin):
         X_blocks = unpack_sample_matrix(X, dtype=compute_dtype)
         y_array = as_target_array(y, dtype=compute_dtype)
         y_matrix = as_target_matrix(y_array, dtype=compute_dtype)
+        self.task_kernel_ = fit_task_kernel(y_matrix, self.task_coupling)
         n_samples = y_matrix.shape[0]
         n_blocks = len(X_blocks)
         if X_blocks[0].shape[0] != n_samples:
@@ -145,6 +149,7 @@ class CompositeNystromKRREstimator(BaseEstimator, RegressorMixin):
                 landmark_blocks,
                 y_matrix,
                 alpha=float(self.alpha),
+                task_kernel=self.task_kernel_,
                 gammas=np.asarray(gammas, dtype=float),
                 weights=np.asarray(weights, dtype=float),
                 kernel_types=list(kernel_types),
@@ -159,6 +164,7 @@ class CompositeNystromKRREstimator(BaseEstimator, RegressorMixin):
                 landmark_blocks,
                 y_matrix,
                 alpha=float(self.alpha),
+                task_kernel=self.task_kernel_,
                 gammas=np.asarray(gammas, dtype=float),
                 weights=np.asarray(weights, dtype=float),
                 kernel_types=list(kernel_types),
@@ -270,6 +276,7 @@ def _fit_nystrom_numpy(
     y_matrix,
     *,
     alpha: float,
+    task_kernel=None,
     gammas,
     weights,
     kernel_types: list[str],
@@ -292,7 +299,7 @@ def _fit_nystrom_numpy(
         dtype=dtype,
     )
     rank = normalizer.shape[1]
-    A = np.eye(rank, dtype=dtype) * alpha
+    A = np.eye(rank, dtype=dtype) * (alpha if task_kernel is None else 0.)
     B = np.zeros((rank, y_matrix.shape[1]), dtype=dtype)
 
     for start, stop in _batch_slices(y_matrix.shape[0], batch_size):
@@ -309,7 +316,7 @@ def _fit_nystrom_numpy(
         A += Phi.T @ Phi
         B += Phi.T @ y_matrix[start:stop]
 
-    beta = np.linalg.solve(A, B)
+    beta = np.linalg.solve(A, B) if task_kernel is None else solve_task_kernel(A, B, alpha, task_kernel)
     return normalizer, beta
 
 
@@ -349,6 +356,7 @@ def _fit_nystrom_pytorch(
     y_matrix,
     *,
     alpha: float,
+    task_kernel=None,
     gammas,
     weights,
     kernel_types: list[str],
@@ -380,7 +388,7 @@ def _fit_nystrom_pytorch(
             eigenvalue_floor=eigenvalue_floor,
         )
         rank = int(normalizer_t.shape[1])
-        A = torch.eye(rank, dtype=torch_dtype, device=torch_device) * alpha
+        A = torch.eye(rank, dtype=torch_dtype, device=torch_device) * (alpha if task_kernel is None else 0.)
         B = torch.zeros(
             (rank, y_matrix.shape[1]),
             dtype=torch_dtype,
@@ -411,7 +419,7 @@ def _fit_nystrom_pytorch(
             A += Phi.T @ Phi
             B += Phi.T @ y_t[start:stop]
 
-        beta_t = torch.linalg.solve(A, B)
+        beta_t = torch.linalg.solve(A, B) if task_kernel is None else solve_task_kernel(A, B, alpha, task_kernel)
         normalizer = normalizer_t.detach().cpu().numpy().astype(dtype, copy=False)
         beta = beta_t.detach().cpu().numpy().astype(dtype, copy=False)
 

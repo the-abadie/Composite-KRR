@@ -37,6 +37,7 @@ from target_utils import (
     as_target_matrix,
 )
 from kernel_mixing import mix_kernel_terms, resolve_kernel_products, validate_kernel_parameters
+from composite_krr.task_kernel import solve_task_kernel
 from linear_baseline import fit_linear_baseline, predict_linear_baseline
 
 logger = logging.getLogger("kernel-cache")
@@ -55,6 +56,7 @@ class FoldDistanceCache:
     target_transformer: object | None
     baseline_validation: NDArray | None = None
     storage: str = "device"
+    task_kernel: NDArray | None = None
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,7 @@ class DistanceCache:
     n_jobs: int
     kernel_products: tuple = ()
     linear_baseline: str | None = None
+    task_coupling: float = 0.0
 
     @property
     def n_components(self) -> int:
@@ -861,19 +864,22 @@ def predict_fold_from_distances(
             "component",
         ),
     )
-    K_train[np.diag_indices_from(K_train)] += alpha
+    if fold.task_kernel is None:
+        K_train[np.diag_indices_from(K_train)] += alpha
 
-    cholesky_factor = cho_factor(
-        K_train,
-        lower=True,
-        overwrite_a=True,
-        check_finite=False,
-    )
-    dual_coef = cho_solve(
-        cholesky_factor,
-        fold.y_train_transformed,
-        check_finite=False,
-    )
+        cholesky_factor = cho_factor(
+            K_train,
+            lower=True,
+            overwrite_a=True,
+            check_finite=False,
+        )
+        dual_coef = cho_solve(
+            cholesky_factor,
+            fold.y_train_transformed,
+            check_finite=False,
+        )
+    else:
+        dual_coef = solve_task_kernel(K_train, fold.y_train_transformed, alpha, fold.task_kernel)
     K_validation = composite_kernel_from_distances(
         fold.validation_train_distances,
         gammas=gammas,
