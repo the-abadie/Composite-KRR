@@ -306,6 +306,11 @@ and reused; only factors needed by products are retained. This trades temporary
 kernel memory for reuse. Prediction/Nyström row batches and Torch candidate
 batches bound that temporary memory. Exact training still uses dense matrices.
 
+For exact PyTorch CV, set `execution.distance_cache.storage` to `"device_packed"`
+to keep distances on the scoring device and store only one copy of matching
+off-diagonal panels in each training matrix. Validation and asymmetric matrices
+stay dense. Scoring expands one descriptor at a time at the original precision.
+
 Exact PyTorch cross-validation keeps fold distances on the scoring device by
 default. When those caches strain VRAM, set `execution.distance_cache.storage`
 to `"host"`. The engine computes each block on the selected device, keeps the

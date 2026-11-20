@@ -5,6 +5,7 @@ import numpy as np
 
 from composite_krr.estimator_inputs import resolve_sequence, unpack_sample_matrix
 from kernel_cache import extract_regressor
+from composite_krr.packed_distances import dense_distance
 from kernels import distance_spec_for_kernel, pairwise_self_lp_distance
 from preprocess import make_data_preprocessor
 
@@ -80,7 +81,7 @@ def _gamma_centers_from_distance_cache(
             # A Torch scoring fold knows the compute device even when its
             # distances live in host RAM. Only the sampled values need moving.
             device = getattr(getattr(fold, "y_validation_torch", None), "device", None)
-            median = _positive_finite_median(distance, device=device)
+            median = _positive_finite_median(dense_distance(distance), device=device)
             if np.isfinite(median) and median > 0:
                 medians.append(median)
         centers.append(_gamma_center_from_distance_medians(medians, legal_bounds))

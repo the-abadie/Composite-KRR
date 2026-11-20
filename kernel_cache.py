@@ -187,8 +187,8 @@ def build_distance_cache(
     kernel_products = resolve_kernel_products(kernel_products, len(names))
     dtype = np.dtype(dtype)
     distance_backend = normalize_distance_backend(distance_backend)
-    if storage not in {"device", "host"}:
-        raise ValueError("Distance-cache storage must be device or host.")
+    if storage not in {"device", "host", "device_packed"}:
+        raise ValueError("Unknown distance-cache storage mode.")
     X_blocks = unpack_sample_matrix(X, dtype=dtype)
     if linear_baseline is not None and linear_baseline not in names:
         raise ValueError("linear_baseline must name a descriptor block")
@@ -460,6 +460,9 @@ def build_component_fold_distance_cache(
             dtype=dtype,
             device=pytorch_device,
         )
+        if storage == "device_packed":
+            from composite_krr.packed_distances import pack_distances
+            train_distance = pack_distances(train_distance)
         if storage == "host":
             train_distance = train_distance.cpu()
         validation_train_distance = pairwise_cross_lp_distance_pytorch(

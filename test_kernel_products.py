@@ -248,6 +248,37 @@ class ProductKernelTests(unittest.TestCase):
                     self.assertEqual(saved["kernel_products"], [["a", "b"]])
 
     @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is optional")
+    def test_packed_device_cache_preserves_bandwidths_and_scores(self):
+        import torch
+        from unittest.mock import patch
+        from composite_krr.bandwidth import _gamma_centers_from_distance_cache
+        from composite_krr.packed_distances import PackedDistances, pack_distances
+        from pytorch_backend import distance_cache_to_pytorch, score_candidates_from_cache_pytorch
+
+        for device in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []):
+            asymmetric = torch.eye(7, device=device)
+            asymmetric[0, 6] = 1.
+            self.assertIs(pack_distances(asymmetric, panel_size=3), asymmetric)
+            kwargs = dict(names=list("abcd"), kernel_types=self.types, kernel_products=self.products,
+                          normalizations=["standard"] * 4, distance_backend="pytorch", pytorch_device=device)
+            reference = build_distance_cache(self.X, self.y, self.cv, **kwargs)
+            with patch("composite_krr.packed_distances.pack_distances",
+                       side_effect=lambda matrix: pack_distances(matrix, panel_size=3)):
+                packed = build_distance_cache(self.X, self.y, self.cv, storage="device_packed", **kwargs)
+            self.assertLess(packed.nbytes, reference.nbytes)
+            self.assertTrue(any(isinstance(d, PackedDistances) for d in packed.folds[0].train_distances))
+            scores = []
+            centers = []
+            for raw in (reference, packed):
+                cache = distance_cache_to_pytorch(raw, device=device)
+                centers.append(_gamma_centers_from_distance_cache(raw, [(1e-9, 100.)] * 4))
+                scores.append(score_candidates_from_cache_pytorch(
+                    alphas=[0.1, 0.25], gammas=[self.gammas] * 2, weights=[self.weights] * 2,
+                    cache=cache, scoring="neg_mean_absolute_error", candidate_batch_size=2))
+            np.testing.assert_array_equal(centers[0], centers[1])
+            np.testing.assert_array_equal(scores[0], scores[1])
+
+    @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is optional")
     def test_cuda_laplacian_slab_tail_matches_dense(self):
         import torch
         from pytorch_backend import pairwise_self_lp_distance_pytorch

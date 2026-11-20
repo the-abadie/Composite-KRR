@@ -19,6 +19,7 @@ from composite_krr.torch_runtime import (
     resolve_torch_devices,
     resolve_torch_dtype,
 )
+from composite_krr.packed_distances import PackedDistances, dense_distance
 from kernels import distance_spec_for_kernel
 from kernel_cache import (
     DistanceCache,
@@ -122,7 +123,8 @@ def _fold_distance_cache_to_pytorch(
     return TorchFoldDistanceCache(
         fold_id=fold.fold_id,
         train_distances=[
-            as_torch_tensor(
+            distance.to(device=distance_device, dtype=dtype) if isinstance(distance, PackedDistances)
+            else as_torch_tensor(
                 distance,
                 torch=torch,
                 device=distance_device,
@@ -206,8 +208,8 @@ def composite_kernel_from_distances_pytorch(
             raise ValueError("All distance matrices must have the same shape.")
         distance_spec_for_kernel(kernel_type)
     # With host storage, transfer each distance only when its term is consumed.
-    blocks = iter(distances) if first_distance.device == device else (
-        block.to(device, non_blocking=True) for block in distances
+    blocks = (dense_distance(d) for d in distances) if first_distance.device == device else (
+        dense_distance(block).to(device, non_blocking=True) for block in distances
     )
     if not products and not torch.is_grad_enabled():
         # Additive inference can reuse one temporary for all component kernels.
