@@ -130,6 +130,8 @@ def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
               "artifacts": {name: array_record(output / name) for name in
                             ("fold_val_idx.npy", "test_idx.npy", "validation_folds.npz",
                              "y_predictions.npy", "y_true.npy", "alpha.npy", "gammas.npy", "kernel_weights.npy")}}
+    if stage_timings is not None:
+        report["training_unattributed_seconds"] = training_seconds - sum(stage_timings.values())
     report["search_config"] = spec.search.model_dump(mode="json")
     transformer = getattr(getattr(search_result, "best_estimator_", None), "transformer_", None)
     if transformer is not None:

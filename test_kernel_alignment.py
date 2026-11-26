@@ -225,6 +225,15 @@ class AlignmentRunTests(unittest.TestCase):
                 output = root / mode
                 metrics = json.loads((output / "run_metrics.json").read_text())
                 self.assertTrue(metrics["complete"])
+                stages = metrics["training_stage_seconds"]
+                for stage in ("Input and Estimator Preparation", "Bandwidth Prior Estimation",
+                              "Distance Cache Reference Release", "Python Garbage Collection",
+                              "Final Refit", "Search Journal Finalization"):
+                    self.assertGreater(stages[f"Training: {stage}"], 0.)
+                self.assertNotIn("Training: CUDA Allocator Trim", stages)
+                self.assertGreaterEqual(metrics["training_unattributed_seconds"], 0.)
+                self.assertAlmostEqual(sum(stages.values()) + metrics["training_unattributed_seconds"],
+                                       metrics["training_seconds"])
                 if mode == "disabled":
                     self.assertNotIn("kernel_alignment", metrics)
                     self.assertFalse((output / "kernel_alignment.json").exists())

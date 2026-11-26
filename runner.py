@@ -206,6 +206,7 @@ def _execute(spec):
         )
 
     task_couplings = spec.search.task_couplings if spec.model.mtl_mode == "coupled" else None
+    time_end_training_preparation = perf_counter()
     search_result = staged_random_search_cv(
         estimator,
         X_train_val,
@@ -447,7 +448,10 @@ def _execute(spec):
     time_f:float = perf_counter()
     time_log.warning(f"CKRR learning stack completed in {time_dif(time_0, time_f)}.")
 
-    training_timings = search_result.timings
+    training_timings = [
+        (time_start_training, time_end_training_preparation, "Training: Input and Estimator Preparation"),
+        *search_result.timings,
+    ]
 
     postprocess.runtime_analysis([
         (time_0, time_end_initialization, "Initialization and Config Validation"),

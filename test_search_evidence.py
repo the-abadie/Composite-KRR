@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, call, patch
 
 import numpy as np
 from sklearn.compose import TransformedTargetRegressor
@@ -12,7 +12,7 @@ from sklearn.model_selection import KFold
 from sklearn.preprocessing import StandardScaler
 
 from run_config import KRRConfig, run, template
-from search_random import CompositeKRREstimator, staged_random_search_cv
+from search_random import CompositeKRREstimator, _release_cached_scoring_memory, staged_random_search_cv
 from search_bayes import fit_bayesian_search
 from search_evidence import MeaningfulProgress, SearchJournal
 
@@ -54,6 +54,7 @@ class SearchEvidenceTests(unittest.TestCase):
             unrecorded = staged_random_search_cv(self.estimator(), self.X, self.y, **self.options())
             self.assertEqual(result.best_params_, unrecorded.best_params_)
             self.assertAlmostEqual(result.best_score_, unrecorded.best_score_, places=13)
+            self.assertNotIn("Training: Final Refit", {label for _, _, label in result.timings})
             events = read_events(Path(directory) / 'search_history.jsonl')
             trials = [e for e in events if e['event'] == 'trial']
             self.assertEqual(len(trials), 13)
@@ -80,6 +81,22 @@ class SearchEvidenceTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 staged_random_search_cv(self.estimator(), self.X, self.y,
                                        search_output_dir=directory, **self.options())
+
+    def test_cache_cleanup_times_all_cuda_allocator_calls(self):
+        cuda = MagicMock()
+        cuda.is_available.return_value = True
+        cuda.device_count.return_value = 2
+        with patch("pytorch_backend.require_torch") as require_torch, patch(
+            "search_random.perf_counter", side_effect=[0., 1., 2., 5.],
+        ):
+            require_torch.return_value.cuda = cuda
+            timings = _release_cached_scoring_memory(cached_scoring_backend="pytorch")
+        self.assertEqual(timings, [
+            (0., 1., "Training: Python Garbage Collection"),
+            (2., 5., "Training: CUDA Allocator Trim"),
+        ])
+        self.assertEqual(cuda.device.call_args_list, [call(0), call(1)])
+        self.assertEqual(cuda.empty_cache.call_count, 2)
 
     def test_nondefault_controls_are_applied_and_saved(self):
         with TemporaryDirectory() as directory:

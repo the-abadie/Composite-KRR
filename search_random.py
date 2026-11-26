@@ -673,6 +673,7 @@ def staged_random_search_cv(
             time_cache_end = 0.0
             cache_timing_label = "Distance Matrix Pre-Caching (Skipped)"
 
+        time_gamma_start = perf_counter()
         component_gamma_bounds = _as_component_bounds(gamma_bounds, n_components)
         gamma_prior_bounds = estimate_gamma_bounds(
             estimator,
@@ -687,6 +688,8 @@ def staged_random_search_cv(
             random_state=random_state,
             journal=journal,
         )
+        time_gamma_end = perf_counter()
+        time_log.info("Bandwidth prior estimation completed in %s.", time_dif(time_gamma_start, time_gamma_end))
 
         scoring_distance_cache = cache_with_task_coupling(
             scoring_distance_cache, getattr(regressor, "task_coupling", 0.))
@@ -869,10 +872,10 @@ def staged_random_search_cv(
 
         timings = [
             (time_cache_start, time_cache_end, cache_timing_label),
+            (time_gamma_start, time_gamma_end, "Training: Bandwidth Prior Estimation"),
             (time_stage1_start, time_stage1_end, "Training: Stage I"),
             (time_stage2_start, time_stage2_end, "Training: Stage II"),
             (time_stage3_start, time_stage3_end, stage3_timing_label),
-            (0., 0., "Training: Stage IV (Skipped)"),
         ]
 
         random_result = StagedRandomSearchResult(
@@ -934,13 +937,9 @@ def staged_random_search_cv(
             time_bayes_end:float = perf_counter()
             time_log.info(f"Final stage completed in {time_dif(time_bayes_start, time_bayes_end)}.")
 
-            timings = [
-                (time_cache_start, time_cache_end, cache_timing_label),
-                (time_stage1_start, time_stage1_end, "Training: Stage I"),
-                (time_stage2_start, time_stage2_end, "Training: Stage II"),
-                (time_stage3_start, time_stage3_end, stage3_timing_label),
-                (time_bayes_start , time_bayes_end , "Training: Stage IV"),
-            ]
+            timings.append((time_bayes_start, time_bayes_end, "Training: Stage IV"))
+        else:
+            timings.append((0., 0., "Training: Stage IV (Skipped)"))
 
         selected_stage = _best_search_stage(
             [
@@ -975,28 +974,42 @@ def staged_random_search_cv(
                 coupling_stage.best_params_[f"{prefix}task_coupling"] if selected_stage is coupling_stage else 0.)
         elif getattr(regressor, "task_coupling", 0.):
             final_params[f"{prefix}task_coupling"] = regressor.task_coupling
+        final_estimator = None
         if refit:
-            distance_cache = None
-            scoring_distance_cache = None
-            _release_cached_scoring_memory(
-                cached_scoring_backend=cached_scoring_backend,
+            if distance_cache is not None or scoring_distance_cache is not None:
+                time_log.info("Releasing distance cache references.")
+                start = perf_counter()
+                distance_cache = None
+                scoring_distance_cache = None
+                timings.append((start, perf_counter(), "Training: Distance Cache Reference Release"))
+            timings.extend(_release_cached_scoring_memory(cached_scoring_backend=cached_scoring_backend))
+            time_log.info("Beginning final model refit.")
+            start = perf_counter()
+            final_estimator = _fit_final_estimator_from_stage(
+                selected_stage,
+                estimator,
+                X,
+                y,
+                final_params=final_params,
             )
-        final_estimator = _fit_final_estimator_from_stage(
-            selected_stage,
-            estimator,
-            X,
-            y,
-            final_params=final_params,
-            refit=refit,
-        )
+            end = perf_counter()
+            timings.append((start, end, "Training: Final Refit"))
+            time_log.info("Final model refit completed in %s.", time_dif(start, end))
         logger.info(
             "Selected %s as final model with CV score %.6g.",
             getattr(selected_stage, "stage_name", "Bayesian search"),
             selected_stage.best_score_,
         )
 
-        evidence = journal.finish(selected={"stage": getattr(selected_stage, "stage_name", "Bayesian search"),
-                                             "score": float(selected_stage.best_score_), "params": final_params}) if journal is not None else None
+        evidence = None
+        if journal is not None:
+            start = perf_counter()
+            evidence = journal.finish(selected={
+                "stage": getattr(selected_stage, "stage_name", "Bayesian search"),
+                "score": float(selected_stage.best_score_),
+                "params": final_params,
+            })
+            timings.append((start, perf_counter(), "Training: Search Journal Finalization"))
         return StagedRandomSearchResult(
             search_evidence_=evidence,
             stage1=stage1,
@@ -1523,11 +1536,7 @@ def _fit_final_estimator_from_stage(
     y,
     *,
     final_params: dict,
-    refit: bool,
 ):
-    if not refit:
-        return None
-
     best_estimator = getattr(selected_stage, "best_estimator_", None)
     if best_estimator is not None:
         return best_estimator
@@ -1538,22 +1547,29 @@ def _fit_final_estimator_from_stage(
     return final_estimator
 
 
-def _release_cached_scoring_memory(*, cached_scoring_backend: str) -> None:
+def _release_cached_scoring_memory(*, cached_scoring_backend: str) -> list[tuple[float, float, str]]:
+    time_log.info("Collecting Python garbage before refit.")
+    start = perf_counter()
     gc.collect()
+    timings = [(start, perf_counter(), "Training: Python Garbage Collection")]
     if normalize_cached_scoring_backend(cached_scoring_backend) != "pytorch":
-        return
+        return timings
 
     try:
         from pytorch_backend import require_torch
 
         torch = require_torch()
     except ImportError:
-        return
+        return timings
 
     if torch.cuda.is_available():
+        time_log.info("Trimming the PyTorch CUDA allocator before refit.")
+        start = perf_counter()
         for device_index in range(torch.cuda.device_count()):
             with torch.cuda.device(device_index):
                 torch.cuda.empty_cache()
+        timings.append((start, perf_counter(), "Training: CUDA Allocator Trim"))
+    return timings
 
 
 def _complete_unprefixed_params_from_estimator(estimator, *, n_components: int) -> dict:

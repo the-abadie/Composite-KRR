@@ -720,8 +720,16 @@ For CUDA timing studies, set `execution.torch.warmup_size` (for example 512).
 The run warms distance, Gaussian-kernel, Cholesky and solve operations in its
 own process and configured precision, synchronizes, then starts the training
 timer. Deterministic inputs preserve random state. `run_metrics.json` records
-warm-up separately and exposes search-stage durations; total elapsed time still
-includes warm-up. The default zero preserves runs without explicit warm-up.
+warm-up separately. Total elapsed time includes warm-up, which defaults to zero.
+
+`training_stage_seconds` records wall-clock durations for input and estimator
+preparation, bandwidth prior estimation, cache preparation, the search stages,
+and the work between search and evaluation. When applicable it records distance
+cache reference release, Python garbage collection, PyTorch CUDA allocator
+trimming, the final model refit, and search journal finalization separately.
+The timings follow the existing execution boundaries and can include time
+spent waiting for the device. `training_unattributed_seconds` is the training
+total minus the recorded stages, including work between timers.
 
 TOML remains supported, including legacy `[krr]` wrappers. Existing flat uppercase
 JSON/TOML fields remain readable and can be migrated:

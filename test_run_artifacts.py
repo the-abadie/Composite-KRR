@@ -37,6 +37,7 @@ class RunArtifactsTests(unittest.TestCase):
             self.assertEqual(metrics["features"], 3)
             self.assertEqual(metrics["warmup"]["seconds"], .2)
             self.assertEqual(metrics["training_stage_seconds"], {"Random Stage 1": .5})
+            self.assertEqual(metrics["training_unattributed_seconds"], .5)
             self.assertEqual(len(metrics["descriptor_blocks"][0]["sha256"]), 64)
             with np.load(root / "validation_folds.npz") as folds:
                 np.testing.assert_array_equal(folds["validation_0"], [6, 1])
