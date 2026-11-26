@@ -528,7 +528,11 @@ def run(configuration):
         write_immutable(output / "resolved_config.json", resolved.canonical_json())
         write_immutable(output / "resolved_config.sha256", resolved.sha256() + "\n")
         configure_logging(resolved.spec.verbosity, log_path=output / "run.log")
-        _execute(resolved.spec)
+        try:
+            _execute(resolved.spec)
+        except OSError:
+            logging.getLogger("CKRR").exception("Run failed with an operating-system error.")
+            raise
         return RunExecution(0, output, resolved.sha256())
     finally:
         for handler in list(root.handlers):
