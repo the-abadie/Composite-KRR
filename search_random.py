@@ -542,6 +542,7 @@ def staged_random_search_cv(
     pytorch_devices=None,
     pytorch_candidate_batch_size: int = 1,
     bayesian_batch_size: int = 1,
+    stage_clock=perf_counter,
 ) -> StagedRandomSearchResult:
     if n_components <= 0:
         raise ValueError(f"n_components must be positive, got {n_components}.")
@@ -610,7 +611,7 @@ def staged_random_search_cv(
         n_terms = kernel_term_count(regressor, n_components)
         using_nystrom = is_nystrom_regressor(regressor)
         if use_distance_cache:
-            time_cache_start: float = perf_counter()
+            time_cache_start: float = stage_clock()
             if using_nystrom:
                 distance_cache = _maybe_build_nystrom_distance_cache(
                     estimator,
@@ -650,7 +651,7 @@ def staged_random_search_cv(
                     pytorch_devices=pytorch_devices,
                     dtype=distance_dtype,
                 )
-            time_cache_end: float = perf_counter()
+            time_cache_end: float = stage_clock()
             cache_timing_label = (
                 (
                     "Nyström Landmark Distance Pre-Caching"
@@ -673,7 +674,7 @@ def staged_random_search_cv(
             time_cache_end = 0.0
             cache_timing_label = "Distance Matrix Pre-Caching (Skipped)"
 
-        time_gamma_start = perf_counter()
+        time_gamma_start = stage_clock()
         component_gamma_bounds = _as_component_bounds(gamma_bounds, n_components)
         gamma_prior_bounds = estimate_gamma_bounds(
             estimator,
@@ -688,7 +689,7 @@ def staged_random_search_cv(
             random_state=random_state,
             journal=journal,
         )
-        time_gamma_end = perf_counter()
+        time_gamma_end = stage_clock()
         time_log.info("Bandwidth prior estimation completed in %s.", time_dif(time_gamma_start, time_gamma_end))
 
         scoring_distance_cache = cache_with_task_coupling(
@@ -702,7 +703,7 @@ def staged_random_search_cv(
             "Beginning Stage 1 broad alpha/gamma scale search with equal "
             f"weights. [{n_iter_stage1} iterations]"
         )
-        time_stage1_start:float = perf_counter()
+        time_stage1_start:float = stage_clock()
         stage1 = _fit_search(
             stage1_estimator,
             X,
@@ -730,7 +731,7 @@ def staged_random_search_cv(
             pytorch_devices=pytorch_devices,
             pytorch_candidate_batch_size=pytorch_candidate_batch_size,
         )
-        time_stage1_end:float = perf_counter()
+        time_stage1_end:float = stage_clock()
         time_log.info(f"Stage 1 completed in {time_dif(time_stage1_start, time_stage1_end)}.")
 
         stage1_best_params = _complete_unprefixed_params_from_search(
@@ -754,7 +755,7 @@ def staged_random_search_cv(
             "Beginning Stage 2 local alpha/gamma search with simplex weights. "
             f"[{n_iter_stage2} iterations]"
         )
-        time_stage2_start:float = perf_counter()
+        time_stage2_start:float = stage_clock()
         stage2 = _fit_search(
             estimator,
             X,
@@ -782,7 +783,7 @@ def staged_random_search_cv(
             pytorch_devices=pytorch_devices,
             pytorch_candidate_batch_size=pytorch_candidate_batch_size,
         )
-        time_stage2_end:float = perf_counter()
+        time_stage2_end:float = stage_clock()
         time_log.info(f"Stage 2 completed in {time_dif(time_stage2_start, time_stage2_end)}.")
 
         if n_iter_stage3 > 0:
@@ -824,7 +825,7 @@ def staged_random_search_cv(
                 "Beginning Stage 3 top-k alpha/gamma refinement with centered "
                 f"simplex weights. [{n_iter_stage3} iterations]"
             )
-            time_stage3_start:float = perf_counter()
+            time_stage3_start:float = stage_clock()
             stage3 = _fit_search(
                 estimator,
                 X,
@@ -853,7 +854,7 @@ def staged_random_search_cv(
                 pytorch_devices=pytorch_devices,
                 pytorch_candidate_batch_size=pytorch_candidate_batch_size,
             )
-            time_stage3_end:float = perf_counter()
+            time_stage3_end:float = stage_clock()
             time_log.info(f"Stage 3 completed in {time_dif(time_stage3_start, time_stage3_end)}.")
             stage3_timing_label = "Training: Stage III"
         else:
@@ -893,7 +894,7 @@ def staged_random_search_cv(
                 "Now entering final stage: local Bayesian search over all "
                 f"hyperparameters. [{n_trials_bayesian} iterations]"
             )
-            time_bayes_start:float = perf_counter()
+            time_bayes_start:float = stage_clock()
             bayesian_stage = _fit_bayesian_rounds(
                 estimator,
                 X,
@@ -934,7 +935,7 @@ def staged_random_search_cv(
                 pytorch_candidate_batch_size=pytorch_candidate_batch_size,
                 bayesian_batch_size=bayesian_batch_size,
             )
-            time_bayes_end:float = perf_counter()
+            time_bayes_end:float = stage_clock()
             time_log.info(f"Final stage completed in {time_dif(time_bayes_start, time_bayes_end)}.")
 
             timings.append((time_bayes_start, time_bayes_end, "Training: Stage IV"))
@@ -957,7 +958,7 @@ def staged_random_search_cv(
         if task_couplings is not None:
             # Scalar targets have no cross-task covariance.
             strengths = task_couplings if np.asarray(y).reshape(len(y), -1).shape[1] > 1 else [0.]
-            start = perf_counter()
+            start = stage_clock()
             coupling_stage = _fit_search(
                 clone(estimator).set_params(**final_params), X, y,
                 param_distributions={f"{prefix}task_coupling": strengths},
@@ -968,7 +969,7 @@ def staged_random_search_cv(
                 pytorch_device=pytorch_device, pytorch_devices=pytorch_devices,
                 pytorch_candidate_batch_size=pytorch_candidate_batch_size,
             )
-            timings.append((start, perf_counter(), "Training: Task Coupling"))
+            timings.append((start, stage_clock(), "Training: Task Coupling"))
             selected_stage = _best_search_stage([selected_stage, coupling_stage])
             final_params[f"{prefix}task_coupling"] = (
                 coupling_stage.best_params_[f"{prefix}task_coupling"] if selected_stage is coupling_stage else 0.)
@@ -978,13 +979,15 @@ def staged_random_search_cv(
         if refit:
             if distance_cache is not None or scoring_distance_cache is not None:
                 time_log.info("Releasing distance cache references.")
-                start = perf_counter()
+                start = stage_clock()
                 distance_cache = None
                 scoring_distance_cache = None
-                timings.append((start, perf_counter(), "Training: Distance Cache Reference Release"))
-            timings.extend(_release_cached_scoring_memory(cached_scoring_backend=cached_scoring_backend))
+                timings.append((start, stage_clock(), "Training: Distance Cache Reference Release"))
+            timings.extend(_release_cached_scoring_memory(
+                cached_scoring_backend=cached_scoring_backend, stage_clock=stage_clock,
+            ))
             time_log.info("Beginning final model refit.")
-            start = perf_counter()
+            start = stage_clock()
             final_estimator = _fit_final_estimator_from_stage(
                 selected_stage,
                 estimator,
@@ -992,7 +995,7 @@ def staged_random_search_cv(
                 y,
                 final_params=final_params,
             )
-            end = perf_counter()
+            end = stage_clock()
             timings.append((start, end, "Training: Final Refit"))
             time_log.info("Final model refit completed in %s.", time_dif(start, end))
         logger.info(
@@ -1003,13 +1006,13 @@ def staged_random_search_cv(
 
         evidence = None
         if journal is not None:
-            start = perf_counter()
+            start = stage_clock()
             evidence = journal.finish(selected={
                 "stage": getattr(selected_stage, "stage_name", "Bayesian search"),
                 "score": float(selected_stage.best_score_),
                 "params": final_params,
             })
-            timings.append((start, perf_counter(), "Training: Search Journal Finalization"))
+            timings.append((start, stage_clock(), "Training: Search Journal Finalization"))
         return StagedRandomSearchResult(
             search_evidence_=evidence,
             stage1=stage1,
@@ -1547,11 +1550,11 @@ def _fit_final_estimator_from_stage(
     return final_estimator
 
 
-def _release_cached_scoring_memory(*, cached_scoring_backend: str) -> list[tuple[float, float, str]]:
+def _release_cached_scoring_memory(*, cached_scoring_backend: str, stage_clock=perf_counter) -> list[tuple[float, float, str]]:
     time_log.info("Collecting Python garbage before refit.")
-    start = perf_counter()
+    start = stage_clock()
     gc.collect()
-    timings = [(start, perf_counter(), "Training: Python Garbage Collection")]
+    timings = [(start, stage_clock(), "Training: Python Garbage Collection")]
     if normalize_cached_scoring_backend(cached_scoring_backend) != "pytorch":
         return timings
 
@@ -1564,11 +1567,11 @@ def _release_cached_scoring_memory(*, cached_scoring_backend: str) -> list[tuple
 
     if torch.cuda.is_available():
         time_log.info("Trimming the PyTorch CUDA allocator before refit.")
-        start = perf_counter()
+        start = stage_clock()
         for device_index in range(torch.cuda.device_count()):
             with torch.cuda.device(device_index):
                 torch.cuda.empty_cache()
-        timings.append((start, perf_counter(), "Training: CUDA Allocator Trim"))
+        timings.append((start, stage_clock(), "Training: CUDA Allocator Trim"))
     return timings
 
 

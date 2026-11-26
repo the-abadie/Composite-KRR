@@ -16,7 +16,7 @@ from search_random import staged_random_search_cv
 from sklearn.compose import TransformedTargetRegressor
 from sklearn.model_selection import KFold, PredefinedSplit
 from utilities import configure_logging, time_dif
-from time import perf_counter
+from time import perf_counter, process_time, time
 from pathlib import Path
 from streaming_evaluation import predict_held_out, diagnostic_plot_sample
 from target_scoring import make_target_scorer
@@ -57,7 +57,15 @@ def warm_up_execution(execution):
             "dtype": execution.dtype, "random_state_consumed": False}
 
 def _execute(spec):
-    time_0 = perf_counter()
+    cpu_ticks = {}
+
+    def stage_clock():
+        wall = perf_counter()
+        cpu_ticks[wall] = process_time()
+        return wall
+
+    started_unix = time()
+    time_0 = stage_clock()
     logger = logging.getLogger("CKRR")
     time_log = logging.getLogger("timing")
     names = [d.id for d in spec.descriptors]
@@ -68,10 +76,10 @@ def _execute(spec):
     random.seed(spec.seed)
     np.random.seed(spec.seed)
     rng = np.random.default_rng(spec.seed)
-    time_end_initialization = perf_counter()
+    time_end_initialization = stage_clock()
 
     # 1) Load Descriptor
-    time_start_prepare_descriptor:float = perf_counter()
+    time_start_prepare_descriptor:float = stage_clock()
     descriptors = CompositeDescriptor(
         names=names, paths=paths, normalizations=normalizations,
         archive_keys=[d.archive_key for d in spec.descriptors],
@@ -90,12 +98,12 @@ def _execute(spec):
     TARGET_LENGTH: int = target.n_samples
 
     preparation.validate_descriptor_target_lengths(descriptors.blocks, target_data)
-    time_end_prepare_target:float = perf_counter()
+    time_end_prepare_target:float = stage_clock()
 
     time_log.info(f"Target prepared in {time_dif(time_start_prepare_target, time_end_prepare_target)}.")
 
     # 3) Split/Validate
-    time_start_prepare_splits:float = perf_counter()
+    time_start_prepare_splits:float = stage_clock()
     if not predefined:
         pool_size = spec.split.n_samples or TARGET_LENGTH
         if pool_size > TARGET_LENGTH:
@@ -156,14 +164,14 @@ def _execute(spec):
 
         cv = PredefinedSplit(test_fold=test_fold)
 
-    time_end_prepare_splits:float = perf_counter()
+    time_end_prepare_splits:float = stage_clock()
 
     time_log.debug(f"Splits prepared in {time_dif(time_start_prepare_splits, time_end_prepare_splits)}.")
 
     # 4) Begin Training
     warmup = warm_up_execution(spec.execution)
     time_log.info("Execution warm-up: %s", warmup)
-    time_start_training:float = perf_counter()
+    time_start_training:float = stage_clock()
 
     X_train_val = preprocess.descriptor_blocks_to_sample_matrix(descriptors, idx_train_val)
     y_train_val = target_data[idx_train_val]
@@ -206,7 +214,7 @@ def _execute(spec):
         )
 
     task_couplings = spec.search.task_couplings if spec.model.mtl_mode == "coupled" else None
-    time_end_training_preparation = perf_counter()
+    time_end_training_preparation = stage_clock()
     search_result = staged_random_search_cv(
         estimator,
         X_train_val,
@@ -255,17 +263,18 @@ def _execute(spec):
         bayesian_min_delta_relative=spec.search.bayesian.min_delta_relative,
         sampler_options=spec.search.bayesian.sampler.model_dump(),
         search_output_dir=spec.output.directory,
+        stage_clock=stage_clock,
         search_context={"descriptor_ids": names, "kernel_types": kernel_types,
                         "kernel_products": spec.kernel_products, "split_seed": spec.seed, "optimizer_seed": spec.search.seed if spec.search.seed is not None else spec.seed,
                         "target_space": spec.search.target_space,
                         "search_config": spec.search.model_dump(mode="json")},
     )
-    time_end_training:float = perf_counter()
+    time_end_training:float = stage_clock()
 
     time_log.info(f"Training completed in {time_dif(time_start_training, time_end_training)}.")
 
     # 5) Postprocessing
-    time_start_postprocessing:float = perf_counter()
+    time_start_postprocessing:float = stage_clock()
     best_cv_score = search_result.best_score_
     if postprocess._is_negative_error_scorer(scoring):
         best_cv_score = -best_cv_score
@@ -277,7 +286,7 @@ def _execute(spec):
     kernel_alignment_timings = []
     if spec.reporting.kernel_alignment.enabled:
         from kernel_alignment import analyze_kernel_alignment
-        alignment_start = perf_counter()
+        alignment_start = stage_clock()
         alignment = analyze_kernel_alignment(
             search_result.best_estimator_, X_train_val,
             sample_indices=idx_train_val,
@@ -289,7 +298,7 @@ def _execute(spec):
             target_names=target.column_names,
             random_state=spec.seed, output_dir=spec.output.directory,
         )
-        alignment_end = perf_counter()
+        alignment_end = stage_clock()
         kernel_alignment_summary = {
             key: alignment[key] for key in
             ("method", "status", "n_available", "n_samples", "max_samples", "include_products", "include_target", "weighted")
@@ -303,7 +312,7 @@ def _execute(spec):
         logger.warning("Kernel alignment: %d unweighted terms on %d/%d training/CV rows; status=%s",
                        len(alignment["terms"]), alignment["n_samples"], alignment["n_available"], alignment["status"])
 
-    time_start_final_evaluation = perf_counter()
+    time_start_final_evaluation = stage_clock()
     if len(idx_test) > 0:
         y_pred, y_test, test_summary = predict_held_out(
             search_result.best_estimator_, descriptors, target_data, idx_test,
@@ -358,7 +367,7 @@ def _execute(spec):
         search_result,
         scoring=scoring,
         OUTPUT_DIR=spec.output.directory)
-    time_end_postprocessing_plots:float = perf_counter()
+    time_end_postprocessing_plots:float = stage_clock()
 
     kernel_contribution_timings = []
     if spec.reporting.kernel_contributions:
@@ -445,7 +454,7 @@ def _execute(spec):
 
     time_log.info(f"Post-processing completed in {time_dif(time_start_postprocessing, time_end_postprocessing)}.")
 
-    time_f:float = perf_counter()
+    time_f:float = stage_clock()
     time_log.warning(f"CKRR learning stack completed in {time_dif(time_0, time_f)}.")
 
     training_timings = [
@@ -453,7 +462,7 @@ def _execute(spec):
         *search_result.timings,
     ]
 
-    postprocess.runtime_analysis([
+    phase_timings = [
         (time_0, time_end_initialization, "Initialization and Config Validation"),
         (time_start_prepare_descriptor, time_end_prepare_target, "Descriptor/Target Preparation"),
         *training_timings,
@@ -462,7 +471,24 @@ def _execute(spec):
         *kernel_alignment_timings,
         (time_start_final_evaluation, time_end_postprocessing_plots, "Post-Processing: Final Model Evaluation"),
         *kernel_contribution_timings,
-    ])
+    ]
+    postprocess.runtime_analysis(phase_timings)
+    profile_timings = [
+        *phase_timings[:2],
+        (time_start_prepare_splits, time_end_prepare_splits, "Split Preparation"),
+        (time_end_prepare_splits, time_start_training, "Execution Warm-Up"),
+        *phase_timings[2:],
+    ]
+    phase_profile = {
+        "started_unix_seconds": started_unix,
+        "process_cpu_seconds": cpu_ticks[time_f] - cpu_ticks[time_0],
+        "training_process_cpu_seconds": cpu_ticks[time_end_training] - cpu_ticks[time_start_training],
+        "phases": {
+            label: {"start_offset_seconds": start - time_0, "wall_seconds": end - start,
+                    "process_cpu_seconds": cpu_ticks[end] - cpu_ticks[start]}
+            for start, end, label in profile_timings if start in cpu_ticks and end in cpu_ticks
+        },
+    }
 
     from run_artifacts import save_run_metrics
     save_run_metrics(
@@ -473,6 +499,7 @@ def _execute(spec):
         warmup=warmup,
         kernel_alignment=kernel_alignment_summary,
         stage_timings={label: end - start for start, end, label in training_timings},
+        phase_profile=phase_profile,
     )
 
 

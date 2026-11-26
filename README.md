@@ -731,6 +731,12 @@ The timings follow the existing execution boundaries and can include time
 spent waiting for the device. `training_unattributed_seconds` is the training
 total minus the recorded stages, including work between timers.
 
+`phase_profile` records process CPU seconds and wall-clock offsets for the main
+run phases. Add `start_offset_seconds` to `started_unix_seconds` to align a phase
+with external GPU samples. Process CPU time counts all threads in the fit
+process and may exceed wall time. It excludes time waiting for I/O or CUDA and
+CPU time consumed by separate worker processes.
+
 TOML remains supported, including legacy `[krr]` wrappers. Existing flat uppercase
 JSON/TOML fields remain readable and can be migrated:
 

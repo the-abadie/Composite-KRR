@@ -86,11 +86,11 @@ class SearchEvidenceTests(unittest.TestCase):
         cuda = MagicMock()
         cuda.is_available.return_value = True
         cuda.device_count.return_value = 2
-        with patch("pytorch_backend.require_torch") as require_torch, patch(
-            "search_random.perf_counter", side_effect=[0., 1., 2., 5.],
-        ):
+        with patch("pytorch_backend.require_torch") as require_torch:
             require_torch.return_value.cuda = cuda
-            timings = _release_cached_scoring_memory(cached_scoring_backend="pytorch")
+            timings = _release_cached_scoring_memory(
+                cached_scoring_backend="pytorch", stage_clock=iter([0., 1., 2., 5.]).__next__,
+            )
         self.assertEqual(timings, [
             (0., 1., "Training: Python Garbage Collection"),
             (2., 5., "Training: CUDA Allocator Trim"),

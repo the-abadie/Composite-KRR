@@ -234,6 +234,12 @@ class AlignmentRunTests(unittest.TestCase):
                 self.assertGreaterEqual(metrics["training_unattributed_seconds"], 0.)
                 self.assertAlmostEqual(sum(stages.values()) + metrics["training_unattributed_seconds"],
                                        metrics["training_seconds"])
+                phases = metrics["phase_profile"]["phases"]
+                refit = phases["Training: Final Refit"]
+                self.assertEqual(refit["wall_seconds"], stages["Training: Final Refit"])
+                self.assertGreater(refit["process_cpu_seconds"], 0.)
+                self.assertGreater(phases["Post-Processing: Final Model Evaluation"]["start_offset_seconds"],
+                                   refit["start_offset_seconds"])
                 if mode == "disabled":
                     self.assertNotIn("kernel_alignment", metrics)
                     self.assertFalse((output / "kernel_alignment.json").exists())

@@ -76,7 +76,7 @@ def fitted_target_record(transformer):
 
 def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
                      test_summary, *, elapsed_seconds, training_seconds, target_names=None,
-                     warmup=None, stage_timings=None, kernel_alignment=None):
+                     warmup=None, stage_timings=None, kernel_alignment=None, phase_profile=None):
     from postprocess import best_validation_fold_errors
     from run_config import write_immutable
 
@@ -132,6 +132,8 @@ def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
                              "y_predictions.npy", "y_true.npy", "alpha.npy", "gammas.npy", "kernel_weights.npy")}}
     if stage_timings is not None:
         report["training_unattributed_seconds"] = training_seconds - sum(stage_timings.values())
+    if phase_profile is not None:
+        report["phase_profile"] = phase_profile
     report["search_config"] = spec.search.model_dump(mode="json")
     transformer = getattr(getattr(search_result, "best_estimator_", None), "transformer_", None)
     if transformer is not None:
