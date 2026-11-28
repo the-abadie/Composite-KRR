@@ -234,6 +234,20 @@ establish whether a term can be removed for a particular prediction task.
 
 ## Additive and multiplicative kernels
 
+Set `"search": {"kernel_family_cv": true}` to select Gaussian (RBF) versus
+Laplacian separately for each descriptor with exact cached KRR. The configured
+families are the starting assignment. After the random stages, visit blocks in
+descriptor order, scoring the alternative in the full composite kernel at
+0.5, 1 and 2 times the incumbent gamma rescaled by the ratio of the two
+training-fold median-distance prior centers. Keep a change only for a strict
+inner-CV improvement. Each block uses three slots from the Bayesian budget.
+The remaining Bayesian trials refine the retained assignment. Observations
+from a different assignment are excluded from Bayesian warm starts. The final
+fit compares all evaluated candidates by CV. Read the fitted family vector
+from `run_metrics.json` under `best_params.regressor__kernel_types` and pass
+it as `kernel_types` for saved-model prediction. Budget RAM or VRAM for both
+distance metrics during the sweep.
+
 Each descriptor defines one base kernel with its own bandwidth (`gamma`) and
 RBF or Laplacian type. JSON `kernel_products` uses descriptor IDs, so reordering
 the descriptor list does not silently change the product definitions. The default

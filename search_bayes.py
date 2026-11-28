@@ -135,7 +135,7 @@ def fit_bayesian_search(
     )
 
     stage_recorder = None if journal is None else journal.stage(
-        stage_name, requested_trials=n_trials,
+        stage_name, requested_trials=n_trials, estimator=estimator, n_components=n_components,
         bounds={"alpha": alpha_bounds, "gammas": component_gamma_bounds,
                 "weight_logit_center": _center_logits(kernel_weight_center, size=n_terms).tolist(),
                 "weight_logit_radius": kernel_weight_logit_radius,

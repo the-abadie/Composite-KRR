@@ -181,6 +181,8 @@ class SearchConfig(ConfigModel):
             raise ValueError("search.task_couplings must contain zero and have distinct strengths.")
         return values
 
+    kernel_family_cv: bool = Field(default=False, exclude_if=lambda value: not value,
+        description="Use three Bayesian trial slots per descriptor for Gaussian/Laplacian family selection by inner CV.")
     alpha_bounds: Bounds = Field(default_factory=lambda: [1e-9, 1e2])
     gamma_bounds: Bounds | Annotated[list[Bounds], Field(min_length=1)] = Field(default_factory=lambda: [1e-9, 1e2])
     random: RandomSearchConfig = Field(default_factory=RandomSearchConfig)
@@ -296,6 +298,14 @@ class RunConfig(ConfigModel):
         if (self.reporting.kernel_contributions and contribution_trials is not None
                 and 0 < contribution_trials < self.search.bayesian.rounds):
             raise ValueError("Contribution Bayesian trial cap must cover the configured number of rounds, or be zero.")
+        if self.search.kernel_family_cv:
+            if self.model.backend != "exact" or not self.execution.distance_cache.enabled:
+                raise ValueError("Kernel-family CV requires cached exact KRR.")
+            if any(d.kernel not in {"rbf", "laplacian"} for d in self.descriptors):
+                raise ValueError("Kernel-family CV requires rbf or laplacian base kernels.")
+            remaining = self.search.bayesian.trials - 3 * len(self.descriptors)
+            if remaining < self.search.bayesian.rounds:
+                raise ValueError("Kernel-family CV must leave one trial per Bayesian round.")
         names = [descriptor.id for descriptor in self.descriptors]
         if len(set(names)) != len(names):
             raise ValueError("Descriptor ids must be unique.")

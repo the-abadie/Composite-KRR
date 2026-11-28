@@ -15,7 +15,7 @@ class SavedExactModel:
     """
 
     def __init__(self, spec, train_blocks, train_targets, coefficients, gammas,
-                 weights, alpha, *, backend="numpy", device="cpu"):
+                 weights, alpha, *, backend="numpy", device="cpu", kernel_types=None):
         if spec.model.backend != "exact" or spec.model.linear_baseline is not None:
             raise ValueError("Saved inference requires exact KRR without a linear baseline")
         if any(d.pca_components is not None for d in spec.descriptors):
@@ -45,8 +45,12 @@ class SavedExactModel:
             raise ValueError("Invalid saved kernel weights")
         # runner.py always uses normalize_kernel_weights=True.
         weights = weights / weights.sum()
-        components = [KernelComponent(d.id, float(g), float(w), d.kernel)
-                      for d, g, w in zip(spec.descriptors, gammas, weights[:len(names)], strict=True)]
+        if kernel_types is None:
+            if spec.search.kernel_family_cv:
+                raise ValueError("Pass the fitted regressor__kernel_types from run_metrics.json for kernel-family CV.")
+            kernel_types = [d.kernel for d in spec.descriptors]
+        components = [KernelComponent(name, float(g), float(w), family)
+                      for name, g, w, family in zip(names, gammas, weights[:len(names)], kernel_types, strict=True)]
         self.model = CompositeKRR(components, float(alpha), self.dtype, products,
                                   weights[len(names):].tolist())
         if len(train_blocks) != len(names):

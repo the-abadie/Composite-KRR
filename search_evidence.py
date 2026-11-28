@@ -138,6 +138,10 @@ class StageJournal:
         self.requested_trials = requested_trials
         self.bounds = json_safe(bounds)
         self.estimator, self.n_components = estimator, n_components
+        self.families = None
+        if parent.settings.get("kernel_family_cv"):
+            from kernel_cache import extract_regressor
+            self.families = list(extract_regressor(estimator).kernel_types)
         self.started = perf_counter()
         self.n_trials = 0
         self.failed_trials = 0
@@ -148,6 +152,8 @@ class StageJournal:
                             "requested_trials": requested_trials, "bounds": self.bounds})
 
     def trial(self, params, split_scores, *, stage_trial=None, timing=None, **extra):
+        if self.families is not None:
+            params = dict(params, kernel_types=self.families)
         scores = np.asarray(split_scores, dtype=float)
         valid = scores.size > 0 and bool(np.all(np.isfinite(scores)))
         score = float(scores.mean()) if valid else None
