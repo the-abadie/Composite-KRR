@@ -2,6 +2,8 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+import weakref
 
 import numpy as np
 from sklearn.base import clone
@@ -12,6 +14,27 @@ from search_random import staged_random_search_cv
 
 
 class KernelFamilyTests(unittest.TestCase):
+    def test_only_one_alternate_block_is_live_at_a_time(self):
+        from kernel_cache import build_distance_cache
+
+        fixture = fixtures.SearchEvidenceTests()
+        fixture.setUp()
+        references = []
+        built = []
+
+        def track_cache(*args, **kwargs):
+            # Before the next build, only the incumbent fold distances may survive.
+            self.assertLessEqual(sum(ref() is not None for ref in references), 2 * 3)
+            result = build_distance_cache(*args, **kwargs)
+            built.append(result.names)
+            references.extend(weakref.ref(array) for fold in result.folds for array in fold.train_distances)
+            return result
+
+        options = fixture.options() | dict(kernel_family_cv=True, n_trials_bayesian=10)
+        with patch("search_random.build_distance_cache", new=track_cache):
+            staged_random_search_cv(fixture.estimator(), fixture.X, fixture.y, **options)
+        self.assertEqual(built, [["first", "second"], ["first"], ["second"]])
+
     def test_fold_scores_refit_and_budget(self):
         case = fixtures.SearchEvidenceTests()
         case.setUp()

@@ -20,36 +20,31 @@ def replace_component(cache, alternate, index):
 
     folds = [
         replace(fold,
-                train_distances=updated(fold.train_distances, other.train_distances[index]),
+                train_distances=updated(fold.train_distances, other.train_distances[0]),
                 validation_train_distances=updated(fold.validation_train_distances,
-                                                   other.validation_train_distances[index]))
+                                                   other.validation_train_distances[0]))
         for fold, other in zip(cache.folds, alternate.folds, strict=True)
     ]
     return replace(cache, folds=folds,
-                   kernel_types=updated(cache.kernel_types, alternate.kernel_types[index]))
+                   kernel_types=updated(cache.kernel_types, alternate.kernel_types[0]))
 
 
-def sweep_families(cache, alternate, params, score, bounds, *, prefix, fit):
-    """Keep a flip only when it improves the incumbent composite CV score."""
-    centers = _gamma_centers_from_distance_cache(cache, bounds)
-    other_centers = _gamma_centers_from_distance_cache(alternate, bounds)
-    stages = []
-    for index, name in enumerate(cache.names):
-        trial_cache = replace_component(cache, alternate, index)
-        gammas = params[prefix + "gammas"]
-        equivalent = gammas[index] * other_centers[index] / centers[index]
-        candidates = []
-        for factor in (0.5, 1.0, 2.0):
-            gamma = float(np.clip(factor * equivalent, *bounds[index]))
-            trial_gammas = [*gammas[:index], gamma, *gammas[index + 1:]]
-            candidates.append({key: [value] for key, value in
-                               (params | {prefix + "gammas": trial_gammas,
-                                          prefix + "kernel_types": trial_cache.kernel_types}).items()})
-        stage = fit(name, trial_cache, candidates)
-        stages.append(stage)
-        if stage.best_score_ > score:
-            cache = trial_cache
-            score = stage.best_score_
-            params = {key: value for key, value in stage.best_params_.items()
-                      if key != prefix + "kernel_types"}
-    return cache, params, score, stages
+def try_family_flip(cache, alternate, index, params, score, bounds, original_center, *, prefix, fit):
+    """Test the opposite family at three bandwidths, keeping a strict improvement."""
+    other_center, = _gamma_centers_from_distance_cache(alternate, [bounds])
+    trial_cache = replace_component(cache, alternate, index)
+    gammas = params[prefix + "gammas"]
+    equivalent = gammas[index] * other_center / original_center
+    candidates = []
+    for factor in (0.5, 1.0, 2.0):
+        gamma = float(np.clip(factor * equivalent, *bounds))
+        trial_gammas = [*gammas[:index], gamma, *gammas[index + 1:]]
+        candidates.append({key: [value] for key, value in
+                           (params | {prefix + "gammas": trial_gammas,
+                                      prefix + "kernel_types": trial_cache.kernel_types}).items()})
+    stage = fit(cache.names[index], trial_cache, candidates)
+    if stage.best_score_ > score:
+        params = {key: value for key, value in stage.best_params_.items()
+                  if key != prefix + "kernel_types"}
+        return trial_cache, params, stage.best_score_, stage
+    return cache, params, score, stage

@@ -245,8 +245,8 @@ The remaining Bayesian trials refine the retained assignment. Observations
 from a different assignment are excluded from Bayesian warm starts. The final
 fit compares all evaluated candidates by CV. Read the fitted family vector
 from `run_metrics.json` under `best_params.regressor__kernel_types` and pass
-it as `kernel_types` for saved-model prediction. Budget RAM or VRAM for both
-distance metrics during the sweep.
+it as `kernel_types` for saved-model prediction. During the sweep, RAM or VRAM holds the incumbent
+distances and the alternative distances for one descriptor at a time.
 
 Each descriptor defines one base kernel with its own bandwidth (`gamma`) and
 RBF or Laplacian type. JSON `kernel_products` uses descriptor IDs, so reordering

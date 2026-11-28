@@ -906,22 +906,16 @@ def staged_random_search_cv(
         bayes_score = best_random_stage.best_score_
         reuse_random = bayesian_reuse_observations
         if kernel_family_cv:
-            from kernel_family import alternate_families, sweep_families
+            from kernel_family import alternate_families, try_family_flip
             from sklearn.model_selection import check_cv
             start = stage_clock()
             initial_types = scoring_distance_cache.kernel_types
             # Reuse the actual ordered folds, including for stateful splitters.
             frozen_cv = check_cv([(fold.train_indices, fold.validation_indices)
                                   for fold in distance_cache.folds])
-            other = _clone_with_params(estimator, prefix=prefix, kernel_types=alternate_families(initial_types))
-            alternate = _maybe_build_distance_cache(
-                other, X, y, frozen_cv, n_components=n_components, block_size=distance_block_size,
-                dtype=distance_dtype, n_jobs=distance_cache_n_jobs,
-                memory_fraction=distance_cache_memory_fraction, storage=distance_cache_storage,
-                cached_scoring_backend=cached_scoring_backend, pytorch_device=pytorch_device,
-                pytorch_devices=pytorch_devices)
-            alternate = _prepare_scoring_distance_cache(alternate, cached_scoring_backend=cached_scoring_backend,
-                pytorch_device=pytorch_device, pytorch_devices=pytorch_devices, dtype=distance_dtype)
+            distance_cache = None
+            initial_centers = _gamma_centers_from_distance_cache(scoring_distance_cache, component_gamma_bounds)
+            blocks = np.asarray(X, dtype=object)
 
             def fit_flip(name, cache, candidates):
                 trial_estimator = _clone_with_params(estimator, prefix=prefix, kernel_types=cache.kernel_types)
@@ -933,11 +927,30 @@ def staged_random_search_cv(
                     pytorch_devices=pytorch_devices, pytorch_candidate_batch_size=pytorch_candidate_batch_size,
                     allow_no_winner=True)
 
-            scoring_distance_cache, final_params, bayes_score, family_stages = sweep_families(
-                scoring_distance_cache, alternate, final_params, bayes_score, component_gamma_bounds,
-                prefix=prefix, fit=fit_flip)
-            del alternate
-            distance_cache = None
+            # Keep the incumbent and one alternate block. Winning distances replace
+            # their predecessors before preparing the next block, including on CUDA.
+            for index, family in enumerate(alternate_families(initial_types)):
+                alternate = build_distance_cache(
+                    blocks[:, index:index + 1], y, frozen_cv,
+                    names=[scoring_distance_cache.names[index]], kernel_types=[family],
+                    normalizations=[scoring_distance_cache.normalizations[index]],
+                    pca_components=[scoring_distance_cache.pca_components[index]],
+                    pca_whiten=[scoring_distance_cache.pca_whiten[index]],
+                    block_size=distance_block_size, dtype=distance_dtype, n_jobs=distance_cache_n_jobs,
+                    memory_fraction=distance_cache_memory_fraction, storage=distance_cache_storage,
+                    distance_backend=normalize_cached_scoring_backend(cached_scoring_backend),
+                    pytorch_device=pytorch_device, pytorch_devices=pytorch_devices,
+                )
+                alternate = _prepare_scoring_distance_cache(
+                    alternate, cached_scoring_backend=cached_scoring_backend, pytorch_device=pytorch_device,
+                    pytorch_devices=pytorch_devices, dtype=distance_dtype,
+                )
+                scoring_distance_cache, final_params, bayes_score, stage = try_family_flip(
+                    scoring_distance_cache, alternate, index, final_params, bayes_score,
+                    component_gamma_bounds[index], initial_centers[index], prefix=prefix, fit=fit_flip,
+                )
+                family_stages.append(stage)
+                del alternate
             estimator = _clone_with_params(estimator, prefix=prefix, kernel_types=scoring_distance_cache.kernel_types)
             reuse_random = reuse_random and scoring_distance_cache.kernel_types == initial_types
             if journal:
