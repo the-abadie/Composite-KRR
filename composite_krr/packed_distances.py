@@ -4,33 +4,45 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class PackedDistances:
-    panels: tuple
+    values: object
     shape: tuple
+    panel_size: int
 
     @property
     def dtype(self):
-        return self.panels[0].dtype
+        return self.values.dtype
 
     @property
     def device(self):
-        return self.panels[0].device
+        return self.values.device
 
     @property
     def nbytes(self):
-        return sum(panel.nbytes for panel in self.panels)
+        return self.values.nbytes
 
     def to(self, *, device, dtype):
-        return PackedDistances(tuple(p.to(device=device, dtype=dtype) for p in self.panels), self.shape)
+        return PackedDistances(self.values.to(device=device, dtype=dtype), self.shape, self.panel_size)
 
     def dense(self):
-        result = self.panels[0].new_empty(self.shape)
-        start = 0
-        for panel in self.panels:
-            stop = start + panel.shape[0]
-            result[start:stop, :stop] = panel
-            result[:start, start:stop] = panel[:, :start].T
-            start = stop
+        return self.unpack(self.values)
+
+    def unpack(self, values):
+        """Expand packed values along their last axis, preserving any candidate batch."""
+        result = values.new_empty((*values.shape[:-1], *self.shape))
+        for start, stop, panel in self.panel_views(values):
+            result[..., start:stop, :stop] = panel
+            if start:
+                result[..., :start, start:stop] = panel[..., :start].transpose(-2, -1)
         return result
+
+    def panel_views(self, values):
+        offset = 0
+        for start in range(0, self.shape[0], self.panel_size):
+            stop = min(start + self.panel_size, self.shape[0])
+            length = (stop - start) * stop
+            panel = values[..., offset:offset + length].view(*values.shape[:-1], stop - start, stop)
+            yield start, stop, panel
+            offset += length
 
 
 def pack_distances(matrix, panel_size=1024):
@@ -41,11 +53,13 @@ def pack_distances(matrix, panel_size=1024):
         stop = min(start + panel_size, len(matrix))
         if not matrix[start:stop, :start].equal(matrix[:start, start:stop].T):
             return matrix
-    from composite_krr.torch_runtime import require_torch
-    torch = require_torch()
-    panels = tuple(matrix[start:start + panel_size, :start + panel_size].clone(memory_format=torch.contiguous_format)
-                   for start in range(0, len(matrix), panel_size))
-    return PackedDistances(panels, tuple(matrix.shape))
+    size = len(matrix)
+    count = sum(min(panel_size, size - start) * min(start + panel_size, size)
+                for start in range(0, size, panel_size))
+    packed = PackedDistances(matrix.new_empty(count), tuple(matrix.shape), panel_size)
+    for start, stop, panel in packed.panel_views(packed.values):
+        panel.copy_(matrix[start:stop, :stop])
+    return packed
 
 
 def dense_distance(distance):

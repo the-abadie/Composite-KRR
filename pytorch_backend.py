@@ -207,28 +207,42 @@ def composite_kernel_from_distances_pytorch(
         if distance.shape != first_distance.shape:
             raise ValueError("All distance matrices must have the same shape.")
         distance_spec_for_kernel(kernel_type)
-    # With host storage, transfer each distance only when its term is consumed.
-    blocks = (dense_distance(d) for d in distances) if first_distance.device == device else (
-        dense_distance(block).to(device, non_blocking=True) for block in distances
-    )
-    if not products and not torch.is_grad_enabled():
-        # Additive inference can reuse one temporary for all component kernels.
-        out = (-gammas[:, 0, None, None] * next(blocks)).exp_()
-        out.mul_(weights[:, 0, None, None])
-        if len(distances) > 1:
-            term = torch.empty_like(out)
-            for i, distance in enumerate(blocks, start=1):
-                torch.mul(-gammas[:, i, None, None], distance, out=term)
-                out.addcmul_(term.exp_(), weights[:, i, None, None])
-                del distance
-        return out[0] if single_candidate else out
-    out = mix_kernel_terms(
-        (torch.exp(-gammas[:, i, None, None] * distance.unsqueeze(0))
-         for i, distance in enumerate(blocks)),
-        [weights[:, i, None, None] for i in range(weights.shape[1])],
-        products,
-    )
+    additive = not products and not torch.is_grad_enabled()
+    if additive and isinstance(first_distance, PackedDistances) and all(
+        isinstance(d, PackedDistances) and d.panel_size == first_distance.panel_size
+        and d.device == device for d in distances
+    ):
+        # One contiguous elementwise operation per block, across all panels.
+        blocks = (d.values.view(1, -1) for d in distances)
+        packed = _additive_kernel(blocks, gammas, weights, torch)
+        out = first_distance.unpack(packed.squeeze(1))
+    else:
+        # Stream host or mixed-layout distances one block at a time.
+        blocks = (dense_distance(d) for d in distances) if first_distance.device == device else (
+            dense_distance(d).to(device, non_blocking=True) for d in distances
+        )
+        if additive:
+            out = _additive_kernel(blocks, gammas, weights, torch)
+        else:
+            out = mix_kernel_terms(
+                (torch.exp(-gammas[:, i, None, None] * distance.unsqueeze(0))
+                 for i, distance in enumerate(blocks)),
+                [weights[:, i, None, None] for i in range(weights.shape[1])],
+                products,
+            )
     return out[0] if single_candidate else out
+
+
+def _additive_kernel(blocks, gammas, weights, torch):
+    out = (-gammas[:, 0, None, None] * next(blocks)).exp_()
+    out.mul_(weights[:, 0, None, None])
+    if gammas.shape[1] > 1:
+        term = torch.empty_like(out)
+        for i, distance in enumerate(blocks, start=1):
+            torch.mul(-gammas[:, i, None, None], distance, out=term)
+            out.addcmul_(term.exp_(), weights[:, i, None, None])
+            del distance
+    return out
 
 
 def predict_fold_from_distances_pytorch(

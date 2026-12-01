@@ -279,6 +279,33 @@ class ProductKernelTests(unittest.TestCase):
             np.testing.assert_array_equal(scores[0], scores[1])
 
     @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is optional")
+    def test_additive_packed_kernel_expands_only_the_sum(self):
+        import torch
+        from unittest.mock import patch
+        from composite_krr.packed_distances import PackedDistances, pack_distances
+        from pytorch_backend import composite_kernel_from_distances_pytorch as assemble
+
+        for device in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []):
+            for dtype in [torch.float32, torch.float64]:
+                x = torch.arange(11, device=device, dtype=dtype)
+                d = (x[:, None] - x[None, :]).abs()
+                d[0, 1] += 0.25  # Diagonal panels retain both triangles.
+                dense = [d, d.square(), d * 0.5]
+                blocks = [pack_distances(block, panel_size=4) for block in dense]
+                gammas = [[0.2, 0.1, 0.4], [0.1, 0.3, 0.2]]
+                weights = [[0.3, 0.0, 0.7], [0.2, 0.5, 0.3]]
+                with torch.no_grad():
+                    for gs, ws in [(gammas[0], weights[0]), (gammas, weights)]:
+                        args = dict(gammas=gs, weights=ws, kernel_types=["laplacian", "rbf", "laplacian"])
+                        expected = assemble(dense, **args)
+                        with patch.object(PackedDistances, "dense", side_effect=AssertionError("expanded a descriptor")):
+                            result = assemble(blocks, **args)
+                        torch.testing.assert_close(result, expected)
+                        self.assertTrue(result.is_contiguous())
+                        for alternate in [dense[-1], pack_distances(dense[-1], panel_size=3)]:
+                            torch.testing.assert_close(assemble([*blocks[:2], alternate], **args), expected)
+
+    @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is optional")
     def test_cuda_laplacian_slab_tail_matches_dense(self):
         import torch
         from pytorch_backend import pairwise_self_lp_distance_pytorch
