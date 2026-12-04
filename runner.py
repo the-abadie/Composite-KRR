@@ -215,11 +215,16 @@ def _execute(spec):
 
     task_couplings = spec.search.task_couplings if spec.model.mtl_mode == "coupled" else None
     time_end_training_preparation = stage_clock()
+    search_clock = None
+    if spec.search.paired_optimizer:
+        from g1 import SearchClock
+        search_clock = SearchClock(spec)
     search_result = staged_random_search_cv(
         estimator,
         X_train_val,
         y_train_val,
         n_components=DESCRIPTOR_ORDER,
+        search_clock=search_clock,
         family_schedule=spec.search.family_schedule,
         kernel_family_cv=spec.search.kernel_family_cv,
         kernel_family_candidates=spec.search.kernel_family_candidates,

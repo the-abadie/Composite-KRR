@@ -543,6 +543,7 @@ def staged_random_search_cv(
     history_batch_size: int = 32,
     search_output_dir=None,
     search_context: dict | None = None,
+    search_clock=None,
     kernel_family_cv: bool = False,
     kernel_family_candidates=None,
     family_schedule=None,
@@ -732,6 +733,21 @@ def staged_random_search_cv(
 
         scoring_distance_cache = cache_with_task_coupling(
             scoring_distance_cache, getattr(regressor, "task_coupling", 0.))
+        if search_clock is not None:
+            search_clock.start(scoring_distance_cache)
+            if search_clock.arm == "g1":
+                from g1 import optimize
+                start = stage_clock()
+                stage = optimize(scoring_distance_cache, alpha_bounds, gamma_prior_bounds,
+                                 component_gamma_bounds, random_state, prefix, journal, search_clock)
+                search_clock.finish(journal)
+                timings = [(time_cache_start, time_cache_end, cache_timing_label),
+                           (time_gamma_start, time_gamma_end, "Training: Bandwidth Prior Estimation"),
+                           (start, stage_clock(), "Training: G1 search")]
+                distance_cache = scoring_distance_cache = None
+                return _finish_search(stage, estimator, X, y, stage.best_params_, refit,
+                                      cached_scoring_backend, stage_clock, timings, journal,
+                                      stage1=stage, stage2=None, stage3=None)
         stage1_estimator = _clone_with_params(
             estimator,
             prefix=prefix,
@@ -1124,57 +1140,59 @@ def staged_random_search_cv(
                 coupling_stage.best_params_[f"{prefix}task_coupling"] if selected_stage is coupling_stage else 0.)
         elif getattr(regressor, "task_coupling", 0.):
             final_params[f"{prefix}task_coupling"] = regressor.task_coupling
-        final_estimator = None
-        if refit:
-            if distance_cache is not None or scoring_distance_cache is not None:
-                time_log.info("Releasing distance cache references.")
-                start = stage_clock()
-                distance_cache = None
-                scoring_distance_cache = None
-                timings.append((start, stage_clock(), "Training: Distance Cache Reference Release"))
-            timings.extend(_release_cached_scoring_memory(
-                cached_scoring_backend=cached_scoring_backend, stage_clock=stage_clock,
-            ))
-            time_log.info("Beginning final model refit.")
+        if search_clock is not None:
+            search_clock.finish(journal)
+        if refit and (distance_cache is not None or scoring_distance_cache is not None):
             start = stage_clock()
-            final_estimator = _fit_final_estimator_from_stage(
-                selected_stage,
-                original_estimator,
-                X,
-                y,
-                final_params=final_params,
-            )
-            end = stage_clock()
-            timings.append((start, end, "Training: Final Refit"))
-            time_log.info("Final model refit completed in %s.", time_dif(start, end))
-        logger.info(
-            "Selected %s as final model with CV score %.6g.",
-            getattr(selected_stage, "stage_name", "Bayesian search"),
-            selected_stage.best_score_,
-        )
-
-        evidence = None
-        if journal is not None:
-            start = stage_clock()
-            evidence = journal.finish(selected={
-                "stage": getattr(selected_stage, "stage_name", "Bayesian search"),
-                "score": float(selected_stage.best_score_),
-                "params": final_params,
-            })
-            timings.append((start, stage_clock(), "Training: Search Journal Finalization"))
-        return StagedRandomSearchResult(
-            search_evidence_=evidence,
-            stage1=stage1,
-            stage2=stage2,
-            stage3=stage3,
-            final_params=final_params,
-            bayesian_stage=bayesian_stage,
-            timings=timings,
-            final_estimator_=final_estimator,
-            coupling_stage=coupling_stage,
-            family_stages=tuple(family_stages),
+            distance_cache = scoring_distance_cache = None
+            timings.append((start, stage_clock(), "Training: Distance Cache Reference Release"))
+        return _finish_search(
+            selected_stage, original_estimator, X, y, final_params, refit,
+            cached_scoring_backend, stage_clock, timings, journal,
+            stage1=stage1, stage2=stage2, stage3=stage3, bayesian_stage=bayesian_stage,
+            coupling_stage=coupling_stage, family_stages=tuple(family_stages),
             extra_local_stages=tuple(local_stages[1:]), ordered_stages=tuple(ordered),
         )
+
+
+def _finish_search(selected_stage, original_estimator, X, y, final_params, refit,
+                   cached_scoring_backend, stage_clock, timings, journal, **stages):
+    final_estimator = None
+    if refit:
+        timings.extend(_release_cached_scoring_memory(
+            cached_scoring_backend=cached_scoring_backend, stage_clock=stage_clock,
+        ))
+        time_log.info("Beginning final model refit.")
+        start = stage_clock()
+        final_estimator = _fit_final_estimator_from_stage(
+            selected_stage,
+            original_estimator,
+            X,
+            y,
+            final_params=final_params,
+        )
+        end = stage_clock()
+        timings.append((start, end, "Training: Final Refit"))
+        time_log.info("Final model refit completed in %s.", time_dif(start, end))
+    logger.info(
+        "Selected %s as final model with CV score %.6g.",
+        getattr(selected_stage, "stage_name", "Bayesian search"),
+        selected_stage.best_score_,
+    )
+
+    evidence = None
+    if journal is not None:
+        start = stage_clock()
+        evidence = journal.finish(selected={
+            "stage": getattr(selected_stage, "stage_name", "Bayesian search"),
+            "score": float(selected_stage.best_score_),
+            "params": final_params,
+        })
+        timings.append((start, stage_clock(), "Training: Search Journal Finalization"))
+    return StagedRandomSearchResult(
+        search_evidence_=evidence,
+        final_params=final_params, timings=timings, final_estimator_=final_estimator, **stages,
+    )
 
 
 def _branch_seed(seed, index):

@@ -252,6 +252,33 @@ the kernels on the compute device, including CUDA and batched packed CV.
 Matérn uses a temporary polynomial buffer of at most 64 MiB for contiguous
 float64 batches during inference and CV. Alignment reporting runs on CPU.
 
+**Paired G1 search.** Set `search.paired_optimizer` to `"control"` and then
+`"g1"` in otherwise identical structured runs with sibling outputs such as
+`task/control/seed_1` and `task/g1/seed_1`. Omit the field for ordinary runs.
+Run both on the same device in one allocation. G1 checks the resolved protocol
+(excluding run name, output and arm), host, Slurm job and visible devices.
+It takes its budget from the completed control's
+`search_summary.json` under `settings.search_timing`. The synchronized wall
+clock covers the optimizer and CV, including host overhead. It excludes
+warmup, cache construction, bandwidth prior, refit and held-out evaluation.
+The last evaluation may finish past the deadline. Check actual seconds for
+both arms and the stop reason when comparing runs.
+
+G1 uses the control's legal bounds and bandwidth prior. The random and
+Bayesian trial settings describe the control only. G1 screens 96 scrambled
+Sobol points (one quarter equally weighted) and chooses eight diverse starts
+among the best third. It halves the field to four, two and one, allocating
+remaining time in the ratio 64/48/40/30. If the last branch converges early,
+it uses remaining starts in screen rank order. SLSQP jointly updates log alpha,
+log gammas and simplex weights, including exact zeros. The adjoint solve
+reuses each fold's Cholesky factor. The smooth absolute loss uses epsilon
+equal to 0.0001 times the fold's training target scale. All selection uses
+exact mean validation MAE in original units, including line-search evaluations.
+
+Use one standard-scaled target, a fixed seed, float64 exact PyTorch KRR,
+device or device_packed caching, and additive RBF or Laplacian blocks.
+Family selection, linear baselines and contribution reruns are unsupported.
+
 **Optional family selection.** With cached exact KRR, `"kernel_family_cv": true`
 in `search` still compares only RBF and Laplacian by default. To expand the
 search, include every starting kernel and at least two distinct choices.
