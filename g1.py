@@ -16,6 +16,9 @@ from composite_krr.torch_runtime import require_torch
 from postprocess import attach_random_search_history
 from pytorch_backend import composite_kernel_from_distances_pytorch, _inverse_transform_tensor_pytorch
 from target_readout import ReadoutInverse
+from kernels import radial_torch
+from kernel_family import search_block
+from composite_krr.bandwidth import _gamma_centers_from_distance_cache
 
 
 class SearchClock:
@@ -30,7 +33,7 @@ class SearchClock:
                              visible_devices=os.getenv("CUDA_VISIBLE_DEVICES"))
         output = Path(spec.output.directory)
         if output.parent.name != self.arm:
-            raise ValueError("Expected output .../{control,g1,g1_adaptive}/<replicate> for paired search.")
+            raise ValueError("Expected output .../{control,g1,g1_adaptive,g2}/<replicate> for paired search.")
         self.budget = None
         if self.arm != "control":
             path = output.parent.parent / "control" / output.name / "search_summary.json"
@@ -57,12 +60,29 @@ class SearchClock:
             seconds=perf_counter() - self.started, budget_seconds=self.budget)
 
 
-def _contract(distances, left, right, gamma, weights):
+def _log_derivative(term, data, scale, family):
+    """Overwrite a radial kernel with its derivative w.r.t. log gamma."""
+    if family == "rational_quadratic":
+        return term.square_().mul_(data).mul_(-scale)
+    # t² = 6γD or 10γD. Reuse the term buffer and bound temporary memory
+    # in the same way as radial_torch, including its underflow cutoff.
+    is32 = family == "matern32"
+    term.copy_(data).mul_(scale).clamp_max_(640000).mul_(6 if is32 else 10).sqrt_()
+    for t in term.view(-1).split(2**23):
+        factor = t.square()
+        if not is32:
+            factor.mul_(t + 1)
+        t.neg_().exp_().mul_(factor).mul_(-.5 if is32 else -1/6)
+        del factor
+    return term
+
+
+def _contract(distances, left, right, gamma, weights, families):
     """Contract left @ (dK/dtheta) @ right without storing a derivative bank."""
     torch = require_torch()
     layouts = {}
     dw, dg = [], []
-    for d, scale, weight in zip(distances, gamma, weights):
+    for d, scale, weight, family in zip(distances, gamma, weights, families, strict=True):
         if isinstance(d, PackedDistances):
             if d.panel_size not in layouts:
                 outer = torch.empty_like(d.values)
@@ -76,9 +96,12 @@ def _contract(distances, left, right, gamma, weights):
             if None not in layouts:
                 layouts[None] = torch.outer(left, right).flatten()
             data, contraction = d.reshape(-1), layouts[None]
-        term = data.mul(-scale).exp_()
+        term = radial_torch(data, scale, family)
         dw.append(contraction.dot(term))
-        dg.append(-weight * scale * contraction.dot(term.mul_(data)))
+        if family in ("rbf", "laplacian"):
+            dg.append(-weight * scale * contraction.dot(term.mul_(data)))
+        else:
+            dg.append(weight * contraction.dot(_log_derivative(term, data, scale, family)))
         del term
     return torch.cat((torch.stack(dg), torch.stack(dw)))
 
@@ -132,8 +155,8 @@ def evaluate(cache, x, gradient=True, epsilons=None):
                 v = torch.cholesky_solve((val.T @ g)[:, None], factor).flatten()
             del factor, val
             if gradient:
-                deriv = _contract(fold.validation_train_distances, g, c, gamma, weights)
-                deriv -= _contract(fold.train_distances, v, c, gamma, weights)
+                deriv = _contract(fold.validation_train_distances, g, c, gamma, weights, cache.kernel_types)
+                deriv -= _contract(fold.train_distances, v, c, gamma, weights, cache.kernel_types)
                 row = torch.cat((row, (-alpha * v.dot(c)).reshape(1), deriv))
             rows.append(row)
         values = torch.stack(rows).cpu().numpy()
@@ -155,7 +178,7 @@ class _Deadline(Exception):
     pass
 
 
-def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock):
+def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *, build_alternate=None):
     n = cache.n_components
     deadline = clock.started + clock.budget
     lo, hi = np.log([alpha_bounds, *prior]).T
@@ -164,20 +187,25 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock):
     weights = -np.log(np.maximum(sobol[:, n+1:], 1e-15))
     weights[::4] = 1.
     points = np.column_stack((lo + (hi-lo)*sobol[:, :n+1], weights / weights.sum(1)[:, None]))
-    stage = journal.stage("G1", requested_trials=None, bounds=dict(log_and_simplex=bounds,
+    name = "G2" if clock.arm == "g2" else "G1"
+    stage = journal.stage(name, requested_trials=None, bounds=dict(log_and_simplex=bounds,
                           sobol_gamma_prior=prior, seconds=clock.budget))
     history = dict(params=[], mean_test_score=[], std_test_score=[])
-    best = SimpleNamespace(stage_name="G1", best_score_=-np.inf, cv_results_=history)
+    best = SimpleNamespace(stage_name=name, best_score_=-np.inf, cv_results_=history)
 
     scales = np.array([_fold_scale(fold) for fold in cache.folds])
     epsilons = 1e-4 * scales
 
-    def trial(x, branch, rung):
-        errors, loss, grad = evaluate(cache, x, gradient=rung > 0, epsilons=epsilons)
+    def trial(x, branch, rung, *, alternate=None, block=None):
+        current = cache if alternate is None else alternate
+        errors, loss, grad = evaluate(current, x, gradient=rung > 0, epsilons=epsilons)
         params = dict(alpha=float(np.exp(x[0])), gammas=np.exp(x[1:n+1]).tolist(),
                       kernel_weights=x[n+1:].tolist())
+        if name == "G2":
+            params["kernel_types"] = list(current.kernel_types)
         score = -float(errors.mean())
         stage.trial(params, -errors, branch=int(branch), rung=rung, smooth_loss=loss,
+                    **({"family_block": block} if block is not None else {}),
                     elapsed_seconds=perf_counter()-clock.started)
         full = {prefix+k: v for k, v in params.items()}
         history["params"].append(full)
@@ -199,6 +227,52 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock):
     journal.append(dict(event="g1_smoothing", arm=clock.arm, fold_training_sd=scales,
                         screen_fold_mae=-best.best_split_scores_, refinement_epsilon=epsilons))
     selected = _starts(points, scores, np.r_[hi-lo, np.ones(n)])
+    if name == "G2" and perf_counter() < deadline:
+        # Greedy early sweep at the best screen point. The same selected
+        # families apply to all starts, so no per-branch distance banks survive.
+        options = ("rbf", "laplacian", "matern32", "matern52", "rational_quadratic")
+        lead = selected[0]
+        params = best.best_params_.copy()
+        score = best.best_score_
+        centers = _gamma_centers_from_distance_cache(cache, legal)
+
+        def fit_family(block, candidate_cache, candidates):
+            winner = SimpleNamespace(best_score_=-np.inf)
+            for candidate in candidates:
+                if perf_counter() >= deadline:
+                    raise _Deadline
+                values = {k: v[0] for k, v in candidate.items()}
+                x = points[lead].copy()
+                x[1:n+1] = np.log(values[prefix + "gammas"])
+                mae, _, _ = trial(x, lead, -1, alternate=candidate_cache, block=block)
+                if -mae > winner.best_score_:
+                    winner = SimpleNamespace(best_score_=-mae, best_params_=values)
+            return winner
+
+        completed = 0
+        try:
+            for i in range(n):
+                if perf_counter() >= deadline:
+                    raise _Deadline
+                cache, params, score, _ = search_block(
+                    cache, i, params, score, legal[i], centers[i], options, prefix=prefix,
+                    fit=fit_family, build=build_alternate, adaptive=True)
+                completed += 1
+        except _Deadline:
+            # A candidate from an interrupted block can still win the final refit.
+            pass
+        journal.append(dict(event="kernel_family_selected", kernel_types=cache.kernel_types,
+                            completed_blocks=completed, score=score))
+        if perf_counter() < deadline:
+            # Transfer bandwidths by the distance median. Only the winning
+            # screen point already has a valid score under the new assignment.
+            new_centers = _gamma_centers_from_distance_cache(cache, legal)
+            points[:, 1:n+1] += np.log(np.divide(new_centers, centers))
+            points[:, 1:n+1] = np.clip(points[:, 1:n+1], *np.log(legal).T)
+            points[lead, 1:n+1] = np.log(params[prefix + "gammas"])
+            for i in selected[1:]:
+                scores[i] = np.inf
+            scores[lead] = -score
     branches = [(scores[i], i, points[i]) for i in selected]
     reserve = iter(i for i in np.argsort(scores) if i not in selected)
     jac = np.r_[np.zeros(n+1), np.ones(n)]

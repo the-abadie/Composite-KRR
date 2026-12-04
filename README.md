@@ -295,7 +295,7 @@ the kernels on the compute device, including CUDA and batched packed CV.
 Matérn uses a temporary polynomial buffer of at most 64 MiB for contiguous
 float64 batches during inference and CV. Alignment reporting runs on CPU.
 
-**Paired G1 search.** Set `search.paired_optimizer` to `"control"` and then
+**Paired G1 and G2 searches.** Set `search.paired_optimizer` to `"control"` and then
 `"g1"` in otherwise identical structured runs with sibling outputs such as
 `task/control/seed_1` and `task/g1/seed_1`. Omit the field for ordinary runs.
 Run both on the same device in one allocation. G1 checks the resolved protocol
@@ -325,13 +325,30 @@ training target standard deviation. It freezes epsilon during refinement.
 The `g1_smoothing` journal event records the values. The ordinary `"g1"`
 arm keeps its original 1e-4 multiplier on the raw target standard deviation.
 
-For either arm, use standard scaling without a readout, or an extensive
+Set `search.paired_optimizer` to `"g2"` with a sibling `task/g2/seed_1`
+output to add family selection while retaining ordinary G1 smoothing.
+Leave `kernel_family_cv` disabled and omit `kernel_family_candidates` on all
+paired arms. G2 starts from the same 96 Sobol candidates as G1. At the best
+screen point, each block in descriptor order tries the four alternative
+families from RBF, Laplacian, Matérn 3/2, Matérn 5/2 and rational quadratic.
+It tests the two best alternatives at half and double the matched bandwidth.
+Only improvements in original-unit CV MAE replace the incumbent. The sweep
+and alternate distances use the same search clock as refinement.
+
+The eight starts share the resulting family assignment. G2 rescales gammas
+by the new and old distance medians and reevaluates each other start during
+refinement. All three continuous parameter groups remain free. Trials with
+`rung = -1` identify family comparisons and `family_block` names the block.
+Any evaluated candidate can win, including one evaluated before the sweep
+ends. Refit and saved inference use the winning `regressor__kernel_types`.
+
+For all arms, use standard scaling without a readout, or an extensive
 readout with `target.normalization = "yeojohnson_bounded_standard"` and
 `target.yeojohnson_bounds = [0.0, 2.0]`. The latter differentiates through
 the inverse power transform and the atom-count scaling in original units.
 Use one target, a fixed seed, float64 exact PyTorch KRR,
 device or device_packed caching, and additive RBF or Laplacian blocks.
-Family selection, linear baselines and contribution reruns are unsupported.
+The separate staged family search, linear baselines and contribution reruns are unsupported.
 
 **Optional family selection.** With cached exact KRR, `"kernel_family_cv": true`
 in `search` still compares only RBF and Laplacian by default. To expand the

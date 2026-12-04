@@ -740,16 +740,49 @@ def staged_random_search_cv(
             scoring_distance_cache, getattr(regressor, "task_coupling", 0.))
         if search_clock is not None:
             search_clock.start(scoring_distance_cache)
+        build_alternate = None
+        if kernel_family_cv or (search_clock is not None and search_clock.arm == "g2"):
+            from sklearn.model_selection import check_cv
+            # Reuse the actual ordered folds, including for stateful splitters.
+            frozen_cv = check_cv([(fold.train_indices, fold.validation_indices)
+                                  for fold in distance_cache.folds])
+            blocks = np.asarray(X, dtype=object)
+
+            metadata = {key: getattr(scoring_distance_cache, key) for key in
+                        ("names", "normalizations", "pca_components", "pca_whiten")}
+            # Keep the incumbent and one alternate block. Winning distances replace
+            # their predecessors before preparing the next block, including on CUDA.
+            def build_alternate(index, family):
+                alternate = build_distance_cache(
+                    blocks[:, index:index + 1], y, frozen_cv,
+                    names=[metadata["names"][index]], kernel_types=[family],
+                    normalizations=[metadata["normalizations"][index]],
+                    pca_components=[metadata["pca_components"][index]],
+                    pca_whiten=[metadata["pca_whiten"][index]],
+                    block_size=distance_block_size, dtype=distance_dtype, n_jobs=distance_cache_n_jobs,
+                    memory_fraction=distance_cache_memory_fraction, storage=distance_cache_storage,
+                    distance_backend=normalize_cached_scoring_backend(cached_scoring_backend),
+                    pytorch_device=pytorch_device, pytorch_devices=pytorch_devices,
+                )
+                return _prepare_scoring_distance_cache(
+                    alternate, cached_scoring_backend=cached_scoring_backend, pytorch_device=pytorch_device,
+                    pytorch_devices=pytorch_devices, dtype=distance_dtype,
+                )
+
+        if search_clock is not None:
             if search_clock.arm != "control":
                 from g1 import optimize
                 start = stage_clock()
-                stage = optimize(scoring_distance_cache, alpha_bounds, gamma_prior_bounds,
-                                 component_gamma_bounds, random_state, prefix, journal, search_clock)
+                # Transfer ownership so superseded GPU distances can be released during G2.
+                pending_cache = [scoring_distance_cache]
+                distance_cache = scoring_distance_cache = None
+                stage = optimize(pending_cache.pop(), alpha_bounds, gamma_prior_bounds,
+                                 component_gamma_bounds, random_state, prefix, journal, search_clock,
+                                 build_alternate=build_alternate)
                 search_clock.finish(journal)
                 timings = [(time_cache_start, time_cache_end, cache_timing_label),
                            (time_gamma_start, time_gamma_end, "Training: Bandwidth Prior Estimation"),
-                           (start, stage_clock(), "Training: G1 search")]
-                distance_cache = scoring_distance_cache = None
+                           (start, stage_clock(), f"Training: {stage.stage_name} search")]
                 return _finish_search(stage, estimator, X, y, stage.best_params_, refit,
                                       cached_scoring_backend, stage_clock, timings, journal,
                                       stage1=stage, stage2=None, stage3=None)
@@ -970,14 +1003,9 @@ def staged_random_search_cv(
         reuse_random = bayesian_reuse_observations
         if kernel_family_cv:
             from kernel_family import search_block
-            from sklearn.model_selection import check_cv
             start = stage_clock()
             initial_types = scoring_distance_cache.kernel_types
-            # Reuse the actual ordered folds, including for stateful splitters.
-            frozen_cv = check_cv([(fold.train_indices, fold.validation_indices)
-                                  for fold in distance_cache.folds])
             distance_cache = None
-            blocks = np.asarray(X, dtype=object)
 
             def fit_flip(name, cache, candidates):
                 trial_estimator = _clone_with_params(estimator, prefix=prefix, kernel_types=cache.kernel_types)
@@ -988,25 +1016,6 @@ def staged_random_search_cv(
                     cached_scoring_backend=cached_scoring_backend, pytorch_device=pytorch_device,
                     pytorch_devices=pytorch_devices, pytorch_candidate_batch_size=pytorch_candidate_batch_size,
                     allow_no_winner=True)
-
-            # Keep the incumbent and one alternate block. Winning distances replace
-            # their predecessors before preparing the next block, including on CUDA.
-            def build_alternate(index, family):
-                alternate = build_distance_cache(
-                    blocks[:, index:index + 1], y, frozen_cv,
-                    names=[scoring_distance_cache.names[index]], kernel_types=[family],
-                    normalizations=[scoring_distance_cache.normalizations[index]],
-                    pca_components=[scoring_distance_cache.pca_components[index]],
-                    pca_whiten=[scoring_distance_cache.pca_whiten[index]],
-                    block_size=distance_block_size, dtype=distance_dtype, n_jobs=distance_cache_n_jobs,
-                    memory_fraction=distance_cache_memory_fraction, storage=distance_cache_storage,
-                    distance_backend=normalize_cached_scoring_backend(cached_scoring_backend),
-                    pytorch_device=pytorch_device, pytorch_devices=pytorch_devices,
-                )
-                return _prepare_scoring_distance_cache(
-                    alternate, cached_scoring_backend=cached_scoring_backend, pytorch_device=pytorch_device,
-                    pytorch_devices=pytorch_devices, dtype=distance_dtype,
-                )
 
             def sweep(params, score, indices, label):
                 nonlocal scoring_distance_cache

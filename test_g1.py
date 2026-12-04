@@ -55,7 +55,7 @@ class G1Tests(unittest.TestCase):
             np.save(root/'z.npy', x**2)
             np.save(root/'y.npy', x[:, 0] + x[:, 2]**2)
             records = []
-            for arm in ("control", "g1"):
+            for arm in ("control", "g1", "g2"):
                 out = root/arm/'seed_1'
                 config = KRRConfig.from_mapping(dict(
                     descriptors=[dict(id="x", path=str(root/'x.npy'), kernel="rbf"),
@@ -70,7 +70,12 @@ class G1Tests(unittest.TestCase):
                 s = json.loads((out/'search_summary.json').read_text())
                 records.append(s['settings']['search_timing'])
                 self.assertAlmostEqual(s["selected"]["score"], s["best_score"])
-            self.assertEqual(records[0]["seconds"], records[1]["budget_seconds"])
+                if arm == "g2":
+                    self.assertEqual(s["selected"]["stage"], "G2")
+                    self.assertEqual(s["selected"]["params"]["regressor__kernel_types"],
+                                     s["best_params"]["kernel_types"])
+            for record in records[1:]:
+                self.assertEqual(records[0]["seconds"], record["budget_seconds"])
             with self.assertRaises(ValueError):
                 SearchClock(config.with_overrides({"seed": 2}).spec)
             with self.assertRaises(ValueError):
