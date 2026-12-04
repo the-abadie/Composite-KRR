@@ -172,6 +172,27 @@ class BayesianConfig(ConfigModel):
         return self
 
 
+class FamilySchedule(ConfigModel):
+    """Two adaptive passes, interleaved with four local Bayesian rounds."""
+    mode: Literal["alternating", "multistart"]
+    first_trials: PositiveInt
+    revisit_blocks: PositiveInt | None = None
+
+    def continuous_budget(self, blocks, families, random, trials, rounds, timeout, patience):
+        multi = self.mode == "multistart"
+        if families != 5 or random[2] or rounds != 4 or timeout is not None or patience is not None:
+            raise ValueError("Family schedules require five families, stage3=0, four rounds and null timeout/patience.")
+        if multi and (self.revisit_blocks is not None or random[0] < 3 or random[1] % 3):
+            raise ValueError("Multistart needs three starts, stage2 divisible by three and no revisit_blocks.")
+        revisit = self.revisit_blocks or blocks
+        if revisit > blocks:
+            raise ValueError("revisit_blocks exceeds the number of descriptors.")
+        dense = trials - 8 * (blocks + revisit)
+        if self.first_trials < (1 if multi else 2) or dense - self.first_trials * (2 if multi else 1) < 2:
+            raise ValueError("Insufficient continuous trials for all family schedule rounds.")
+        return dense
+
+
 class SearchConfig(ConfigModel):
     seed: Seed | None = Field(default=None, description="Optimizer seed; null inherits the run/split seed.")
     history_batch_size: PositiveInt = Field(default=32, description="Maximum cached candidates per durable history checkpoint; rounded up to the GPU candidate batch size.")
@@ -191,6 +212,8 @@ class SearchConfig(ConfigModel):
             raise ValueError("search.task_couplings must contain zero and have distinct strengths.")
         return values
 
+    family_schedule: FamilySchedule | None = Field(default=None, exclude_if=lambda v: v is None,
+        description="Optional adaptive family sweeps with interleaved refinement or three diverse starts.")
     kernel_family_cv: bool = Field(default=False, exclude_if=lambda value: not value,
         description="Use three Bayesian trial slots per alternative per descriptor for inner-CV family selection.")
     kernel_family_candidates: list[DistanceKernel] | None = Field(default=None, exclude_if=lambda v: v is None,
@@ -310,6 +333,9 @@ class RunConfig(ConfigModel):
         if (self.reporting.kernel_contributions and contribution_trials is not None
                 and 0 < contribution_trials < self.search.bayesian.rounds):
             raise ValueError("Contribution Bayesian trial cap must cover the configured number of rounds, or be zero.")
+        schedule = self.search.family_schedule
+        if schedule and (not self.search.kernel_family_cv or self.kernel_products):
+            raise ValueError("Family schedules require kernel_family_cv=true and additive descriptor blocks.")
         if self.search.kernel_family_candidates is not None and not self.search.kernel_family_cv:
             raise ValueError("kernel_family_candidates requires kernel_family_cv=true.")
         if self.search.kernel_family_cv:
@@ -317,6 +343,11 @@ class RunConfig(ConfigModel):
                 raise ValueError("Kernel-family CV requires cached exact KRR.")
             options = family_search_options([d.kernel for d in self.descriptors], self.search.kernel_family_candidates)
             remaining = self.search.bayesian.trials - 3 * len(self.descriptors) * (len(options) - 1)
+            if schedule:
+                b = self.search.bayesian
+                r = self.search.random
+                remaining = schedule.continuous_budget(len(self.descriptors), len(options),
+                    (r.stage1, r.stage2, r.stage3), b.trials, b.rounds, b.timeout, b.patience)
             if remaining < self.search.bayesian.rounds:
                 raise ValueError("Kernel-family CV must leave one trial per Bayesian round.")
         names = [descriptor.id for descriptor in self.descriptors]

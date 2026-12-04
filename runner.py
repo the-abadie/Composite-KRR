@@ -220,6 +220,7 @@ def _execute(spec):
         X_train_val,
         y_train_val,
         n_components=DESCRIPTOR_ORDER,
+        family_schedule=spec.search.family_schedule,
         kernel_family_cv=spec.search.kernel_family_cv,
         kernel_family_candidates=spec.search.kernel_family_candidates,
         task_couplings=task_couplings,

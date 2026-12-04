@@ -481,6 +481,12 @@ def plot_random_search_validation_error(
     if not history:
         raise ValueError("No random search history is available to plot.")
     bayesian_history = search_result.bayesian_search_history_
+    if getattr(search_result, "ordered_stages", ()):
+        history = combined_random_search_history(search_result.ordered_stages)
+        for record in history:
+            if record["stage"].startswith("Kernel family:"):
+                record["stage"] = "Screen"
+        bayesian_history = []
     plot_history = history + bayesian_history
 
     matplotlib.use("Agg")

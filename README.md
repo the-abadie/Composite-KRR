@@ -282,6 +282,52 @@ warm starts. The final fit uses the best CV result across all stages. Pass the
 fitted `best_params.regressor__kernel_types` from `run_metrics.json` as
 `kernel_types` for saved-model prediction.
 
+#### Adaptive family schedules
+
+For additive exact KRR with five families, set `search.family_schedule` to
+interleave family selection with continuous refinement. Omit it to preserve
+the single sweep above. This example shows strategy A for eight descriptors.
+
+```json
+{
+  "search": {
+    "kernel_family_cv": true,
+    "kernel_family_candidates": ["rbf", "laplacian", "matern32", "matern52", "rational_quadratic"],
+    "random": {"stage1": 200, "stage2": 200, "stage3": 0},
+    "family_schedule": {"mode": "alternating", "first_trials": 80, "revisit_blocks": 4},
+    "bayesian": {"trials": 250, "rounds": 4, "patience": null, "timeout": null}
+  }
+}
+```
+
+Each visit scores all four alternatives at the rescaled gamma, then scores
+the two highest-ranked alternatives at half and twice that gamma. Accept only
+a strict CV improvement, including the four center scores in the comparison.
+Each visit consumes eight slots from `bayesian.trials`. Use four rounds,
+no timeout or patience, and zero stage 3 trials for fixed evaluation counts.
+
+| Schedule | Random stages 1 + 2 | Bayesian slots | First trials | Revisit blocks | Continuous rounds |
+| --- | --- | --- | --- | --- | --- |
+| A alternating | 200 + 200 | 250 | 80 | 4 | 40, 40, 37, 37 |
+| B alternating | 150 + 100 | 400 | 150 | omit | 75, 75, 61, 61 |
+| C multistart | 200 + 150 | 300 | 50 | omit | 50, 50, 36, 36 |
+
+In `alternating` mode, sweep all blocks, spend `first_trials` over two
+rounds, revisit blocks and spend the remaining continuous budget over two
+rounds. When `revisit_blocks` is omitted, revisit all in descriptor order.
+Otherwise rank by the maximum absolute log change in gamma or weight since
+the first sweep, breaking ties by descriptor order.
+
+In `multistart` mode, take the best stage 1 candidate and successively
+maximize minimum Euclidean distance in log alpha and log gammas within the
+best decile of valid trials (at least three). Divide stage 2 evenly across
+these three centers. Rank each branch by its better score across the center
+and its local trials. Sweep all blocks for each of the two leading branches
+independently and give each one `first_trials` round. Give the better branch
+the final two rounds. Branches share one live distance cache. Only matching
+family assignments can supply warm starts. The journal records branch
+choices, sweeps and all scored trials in execution order.
+
 JSON `kernel_products` uses descriptor IDs, so reordering
 the descriptor list does not silently change the product definitions. The default
 `[]` preserves additive-only behavior. For four descriptors named `a`, `b`, `c`,

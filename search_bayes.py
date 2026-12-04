@@ -38,6 +38,7 @@ class BayesianSearchResult:
     search_history_: list[dict]
     estimator: object | None = None
     round_results_: tuple = ()
+    stage_name: str = "Bayesian search"
 
 
 def fit_bayesian_search(
@@ -306,6 +307,7 @@ def fit_bayesian_search(
         best_estimator.fit(X, y)
 
     return BayesianSearchResult(
+        stage_name=stage_name,
         study=study,
         best_estimator_=best_estimator,
         best_params_=_prefix_params(best_params, prefix),

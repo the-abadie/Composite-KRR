@@ -284,17 +284,21 @@ class StagedRandomSearchResult:
     search_evidence_: dict | None = None
     coupling_stage: object | None = None
     family_stages: tuple = ()
+    extra_local_stages: tuple = ()
+    ordered_stages: tuple = ()
 
     @property
     def stages(self) -> tuple[object, ...]:
         return tuple(
             stage
-            for stage in (self.stage1, self.stage2, self.stage3, *self.family_stages)
+            for stage in (self.stage1, self.stage2, *self.extra_local_stages, self.stage3, *self.family_stages)
             if stage is not None
         )
 
     @property
     def final_stage(self):
+        if self.ordered_stages:
+            return _best_search_stage([*self.ordered_stages, *([self.coupling_stage] if self.coupling_stage else [])])
         return _best_search_stage(
             [
                 stage
@@ -541,6 +545,7 @@ def staged_random_search_cv(
     search_context: dict | None = None,
     kernel_family_cv: bool = False,
     kernel_family_candidates=None,
+    family_schedule=None,
     task_couplings=None,
     cached_scoring_backend: str = "numpy",
     pytorch_device: str | None = "auto",
@@ -575,6 +580,12 @@ def staged_random_search_cv(
         raise ValueError("Bayesian rounds cannot exceed the positive total trial cap.")
     if kernel_family_candidates is not None and not kernel_family_cv:
         raise ValueError("kernel_family_candidates requires kernel_family_cv=True.")
+    if family_schedule is not None:
+        from config_schema import FamilySchedule
+        family_schedule = FamilySchedule.model_validate(family_schedule)
+        if not kernel_family_cv or kernel_term_count(extract_regressor(estimator), n_components) != n_components:
+            raise ValueError("Family schedules require kernel_family_cv and additive blocks.")
+    multistart = family_schedule is not None and family_schedule.mode == "multistart"
     dense_bayesian_trials = n_trials_bayesian
     if kernel_family_cv:
         if is_nystrom_regressor(extract_regressor(estimator)) or not use_distance_cache:
@@ -583,6 +594,10 @@ def staged_random_search_cv(
         initial = resolve_sequence("kernel_types", extract_regressor(estimator).kernel_types, n_components, "rbf")
         options = family_search_options(initial, kernel_family_candidates)
         dense_bayesian_trials = (dense_bayesian_trials or 0) - 3 * n_components * (len(options) - 1)
+        if family_schedule:
+            dense_bayesian_trials = family_schedule.continuous_budget(
+                n_components, len(options), (n_iter_stage1, n_iter_stage2, n_iter_stage3),
+                n_trials_bayesian or 0, bayesian_rounds, bayesian_timeout, bayesian_patience)
         if dense_bayesian_trials < bayesian_rounds:
             raise ValueError("Kernel-family CV must leave one trial per Bayesian round.")
     from config_schema import TPESamplerConfig
@@ -620,6 +635,8 @@ def staged_random_search_cv(
             raise ValueError("The coupling grid requires an uncoupled starting estimator.")
         settings["task_couplings"] = task_couplings
     if kernel_family_cv:
+        if family_schedule:
+            settings["family_schedule"] = family_schedule.model_dump()
         settings.update(kernel_family_cv=True, dense_bayesian_trials=dense_bayesian_trials)
         if kernel_family_candidates is not None:
             settings["kernel_family_candidates"] = list(options)
@@ -759,51 +776,67 @@ def staged_random_search_cv(
             stage1,
             n_components=n_components,
         )
-        stage2_alpha_bounds = _narrow_log_bounds_around(
-            stage1_best_params["alpha"],
-            alpha_bounds,
-            refine_decades,
-        )
-        stage2_gamma_bounds = [
-            _narrow_log_bounds_around(gamma, legal_bounds, refine_decades)
-            for gamma, legal_bounds in zip(
-                stage1_best_params["gammas"],
-                component_gamma_bounds,
-            )
-        ]
+        time_stage2_start = stage_clock()
+        local_trials = n_iter_stage2 // 3 if multistart else n_iter_stage2
 
-        logger.warning(
-            "Beginning Stage 2 local alpha/gamma search with simplex weights. "
-            f"[{n_iter_stage2} iterations]"
-        )
-        time_stage2_start:float = stage_clock()
-        stage2 = _fit_search(
-            estimator,
-            X,
-            y,
-            journal=journal,
-            param_distributions=make_param_distributions(
-                n_components,
-                n_terms=n_terms,
-                alpha_bounds=stage2_alpha_bounds,
-                gamma_bounds=stage2_gamma_bounds,
-                kernel_weight_bounds=kernel_weight_bounds,
-                prefix=prefix,
-            ),
-            n_iter=n_iter_stage2,
-            scoring=scoring,
-            cv=cv,
-            random_state=random_state,
-            n_jobs=n_jobs,
-            blas_threads=random_search_blas_threads,
-            refit=False,
-            stage_name="Stage 2",
-            distance_cache=scoring_distance_cache,
-            cached_scoring_backend=cached_scoring_backend,
-            pytorch_device=pytorch_device,
-            pytorch_devices=pytorch_devices,
-            pytorch_candidate_batch_size=pytorch_candidate_batch_size,
-        )
+        def fit_local(center, seed, name):
+            stage2_alpha_bounds = _narrow_log_bounds_around(
+                center["alpha"],
+                alpha_bounds,
+                refine_decades,
+            )
+            stage2_gamma_bounds = [
+                _narrow_log_bounds_around(gamma, legal_bounds, refine_decades)
+                for gamma, legal_bounds in zip(
+                    center["gammas"],
+                    component_gamma_bounds,
+                )
+            ]
+
+            logger.warning(
+                "Beginning Stage 2 local alpha/gamma search with simplex weights. "
+                f"[{local_trials} iterations]"
+            )
+            return _fit_search(
+                estimator,
+                X,
+                y,
+                journal=journal,
+                param_distributions=make_param_distributions(
+                    n_components,
+                    n_terms=n_terms,
+                    alpha_bounds=stage2_alpha_bounds,
+                    gamma_bounds=stage2_gamma_bounds,
+                    kernel_weight_bounds=kernel_weight_bounds,
+                    prefix=prefix,
+                ),
+                n_iter=local_trials,
+                scoring=scoring,
+                cv=cv,
+                random_state=seed,
+                n_jobs=n_jobs,
+                blas_threads=random_search_blas_threads,
+                refit=False,
+                stage_name=name,
+                distance_cache=scoring_distance_cache,
+                cached_scoring_backend=cached_scoring_backend,
+                pytorch_device=pytorch_device,
+                pytorch_devices=pytorch_devices,
+                pytorch_candidate_batch_size=pytorch_candidate_batch_size,
+            )
+
+        local_stages = []
+        if multistart:
+            from kernel_family import diverse_starts
+            starts = diverse_starts(stage1, prefix)
+            if journal:
+                journal.append(dict(event="diverse_starts", stage1_trials=[i + 1 for i in starts]))
+            for branch, index in enumerate(starts):
+                center = {k.removeprefix(prefix): v for k, v in stage1.cv_results_["params"][index].items()}
+                local_stages.append(fit_local(center, _branch_seed(random_state, branch), f"Local {branch+1}"))
+        else:
+            local_stages.append(fit_local(stage1_best_params, random_state, "Stage 2"))
+        stage2 = local_stages[0]
         time_stage2_end:float = stage_clock()
         time_log.info(f"Stage 2 completed in {time_dif(time_stage2_start, time_stage2_end)}.")
 
@@ -885,7 +918,7 @@ def staged_random_search_cv(
             stage3 = None
             stage3_timing_label = "Training: Stage III (Skipped)"
 
-        best_random_stage = _best_search_stage([stage1, stage2, stage3])
+        best_random_stage = _best_search_stage([stage1, *local_stages, stage3])
         final_params = _complete_prefixed_params_from_search(
             best_random_stage,
             prefix=prefix,
@@ -909,6 +942,7 @@ def staged_random_search_cv(
         )
         log_random_search_improvements(random_result, scoring=scoring, logger=logger)
 
+        ordered = [stage1, *local_stages] if family_schedule else []
         family_stages = []
         original_estimator = estimator
         bayes_score = best_random_stage.best_score_
@@ -922,7 +956,6 @@ def staged_random_search_cv(
             frozen_cv = check_cv([(fold.train_indices, fold.validation_indices)
                                   for fold in distance_cache.folds])
             distance_cache = None
-            initial_centers = _gamma_centers_from_distance_cache(scoring_distance_cache, component_gamma_bounds)
             blocks = np.asarray(X, dtype=object)
 
             def fit_flip(name, cache, candidates):
@@ -954,57 +987,68 @@ def staged_random_search_cv(
                     pytorch_devices=pytorch_devices, dtype=distance_dtype,
                 )
 
-            for index, center in enumerate(initial_centers):
-                scoring_distance_cache, final_params, bayes_score, stages = search_block(
-                    scoring_distance_cache, index, final_params, bayes_score,
-                    component_gamma_bounds[index], center, options, prefix=prefix,
-                    fit=fit_flip, build=build_alternate,
-                )
-                family_stages.extend(stages)
-            estimator = _clone_with_params(estimator, prefix=prefix, kernel_types=scoring_distance_cache.kernel_types)
-            reuse_random = reuse_random and scoring_distance_cache.kernel_types == initial_types
-            if journal:
-                journal.append({"event": "kernel_family_selected", "kernel_types": scoring_distance_cache.kernel_types,
-                                "score": bayes_score, "reuse_fixed_family_observations": reuse_random})
-            timings.append((start, stage_clock(), "Training: Kernel family CV and alternate distances"))
-        bayesian_stage = None
-        if dense_bayesian_trials:
-            logger.warning(
-                "Now entering final stage: local Bayesian search over all "
-                f"hyperparameters. [{dense_bayesian_trials} iterations]"
-            )
-            time_bayes_start:float = stage_clock()
-            bayesian_stage = _fit_bayesian_rounds(
-                estimator,
+            def sweep(params, score, indices, label):
+                nonlocal scoring_distance_cache
+                centers = _gamma_centers_from_distance_cache(scoring_distance_cache, component_gamma_bounds)
+                for index in indices:
+                    scoring_distance_cache, params, score, stages = search_block(
+                        scoring_distance_cache, index, params, score, component_gamma_bounds[index],
+                        centers[index], options, prefix=prefix, fit=fit_flip, build=build_alternate,
+                        adaptive=family_schedule is not None)
+                    family_stages.extend(stages)
+                    if family_schedule:
+                        ordered.extend(stages)
+                types = list(scoring_distance_cache.kernel_types)
+                reuse = bayesian_reuse_observations and types == list(initial_types)
+                if journal:
+                    journal.append(dict(event="kernel_family_selected", kernel_types=types,
+                                        score=score, reuse_fixed_family_observations=reuse,
+                                        sweep=label, blocks=list(indices)))
+                return params, score, types
+
+            def restore(types):
+                nonlocal scoring_distance_cache
+                from kernel_family import restore_block
+                for i, family in enumerate(types):
+                    if family != scoring_distance_cache.kernel_types[i]:
+                        scoring_distance_cache = restore_block(scoring_distance_cache, i, family, build_alternate)
+
+            if not family_schedule:
+                final_params, bayes_score, types = sweep(final_params, bayes_score, range(n_components), 1)
+                estimator = _clone_with_params(estimator, prefix=prefix, kernel_types=types)
+                reuse_random = reuse_random and types == list(initial_types)
+                timings.append((start, stage_clock(), "Training: Kernel family CV and alternate distances"))
+
+        def refine(model, params, score, trials, rounds, seed, name, observations):
+            return _fit_bayesian_rounds(
+                model,
                 X,
                 y,
                 n_components=n_components,
                 alpha_bounds=alpha_bounds,
                 gamma_bounds=component_gamma_bounds,
-                rounds=bayesian_rounds,
+                rounds=rounds,
                 recenter=bayesian_recenter,
                 reuse_observations=bayesian_reuse_observations,
-                initial_observations=(_random_stage_observations(
-                    [stage1,stage2,stage3],n_components=n_components,prefix=prefix)
-                    if reuse_random else None),
+                initial_observations=observations, observation_output=observations,
                 refine_decades=bayesian_refine_decades,
-                initial_score=bayes_score,
+                initial_score=score,
                 kernel_weight_bounds=kernel_weight_bounds,
-                initial_params=final_params,
+                initial_params=params,
                 journal=journal,
                 sampler_options=sampler_options,
                 min_delta_absolute=bayesian_min_delta_absolute,
                 min_delta_relative=bayesian_min_delta_relative,
                 scoring=scoring,
                 cv=cv,
-                random_state=random_state,
+                random_state=seed,
                 n_jobs=n_jobs,
                 blas_threads=random_search_blas_threads,
                 timeout=bayesian_timeout,
                 patience=bayesian_patience,
-                n_trials=dense_bayesian_trials,
+                n_trials=trials,
                 prefix=prefix,
-                stage_name="Bayesian search",
+                stage_name=name,
                 refit=False,
                 distance_cache=scoring_distance_cache,
                 kernel_weight_logit_radius=bayesian_weight_logit_radius,
@@ -1014,6 +1058,29 @@ def staged_random_search_cv(
                 pytorch_candidate_batch_size=pytorch_candidate_batch_size,
                 bayesian_batch_size=bayesian_batch_size,
             )
+
+        bayesian_stage = None
+        if family_schedule:
+            from kernel_family import run_schedule
+            def tune(params, score, types, trials, rounds, index, observations):
+                model = _clone_with_params(estimator, prefix=prefix, kernel_types=types)
+                result = refine(model, params, score, trials, rounds, _branch_seed(random_state, index),
+                                f"Bayes {index+1}", observations)
+                ordered.append(result)
+                return result
+
+            bayesian_stage = run_schedule(
+                family_schedule, stage1, local_stages, starts if multistart else [stage1.best_index_],
+                initial_types, dense_bayesian_trials, prefix, sweep, restore, tune, journal,
+                _random_stage_observations([stage1, *local_stages], n_components=n_components, prefix=prefix)
+                if reuse_random else None)
+            timings.append((start, stage_clock(), "Training: Adaptive family CV and Bayesian refinement"))
+        elif dense_bayesian_trials:
+            time_bayes_start = stage_clock()
+            bayesian_stage = refine(estimator, final_params, bayes_score, dense_bayesian_trials,
+                                    bayesian_rounds, random_state, "Bayesian search",
+                                    _random_stage_observations([stage1, stage2, stage3],
+                                        n_components=n_components, prefix=prefix) if reuse_random else None)
             time_bayes_end:float = stage_clock()
             time_log.info(f"Final stage completed in {time_dif(time_bayes_start, time_bayes_end)}.")
 
@@ -1022,7 +1089,7 @@ def staged_random_search_cv(
             timings.append((0., 0., "Training: Stage IV (Skipped)"))
 
         selected_stage = _best_search_stage(
-            [
+            ordered or [
                 stage
                 for stage in (stage1, stage2, stage3, *family_stages, bayesian_stage)
                 if stage is not None
@@ -1034,7 +1101,8 @@ def staged_random_search_cv(
             n_components=n_components,
         )
         if kernel_family_cv:
-            final_params[prefix + "kernel_types"] = list(scoring_distance_cache.kernel_types)
+            final_params[prefix + "kernel_types"] = resolve_sequence(
+                "kernel_types", extract_regressor(selected_stage.estimator).kernel_types, n_components, "rbf")
         coupling_stage = None
         if task_couplings is not None:
             # Scalar targets have no cross-task covariance.
@@ -1105,14 +1173,21 @@ def staged_random_search_cv(
             final_estimator_=final_estimator,
             coupling_stage=coupling_stage,
             family_stages=tuple(family_stages),
+            extra_local_stages=tuple(local_stages[1:]), ordered_stages=tuple(ordered),
         )
+
+
+def _branch_seed(seed, index):
+    if not index or seed is None:
+        return seed
+    return int(np.random.SeedSequence([seed, 0xADE, index]).generate_state(1)[0])
 
 
 def _fit_bayesian_rounds(
     estimator, X, y, *, initial_params, initial_score, n_components,
     alpha_bounds, gamma_bounds, rounds, refine_decades, n_trials,
     prefix, random_state, timeout, stage_name,
-    recenter=True, reuse_observations=False, initial_observations=None, **kwargs,
+    recenter=True, reuse_observations=False, initial_observations=None, observation_output=None, **kwargs,
 ):
     """Recenter only within this independent run, under one total trial/time cap."""
     incumbent = dict(initial_params)
@@ -1157,6 +1232,8 @@ def _fit_bayesian_rounds(
                     source_stage=round_name,source_trial=trial.number+1-imported))
         if result.best_score_ > incumbent_score:
             incumbent, incumbent_score = dict(result.best_params_), result.best_score_
+    if observation_output is not None and observations is not None:
+        observation_output[:] = observations
     if len(results) == 1:
         return results[0]
     history = []
@@ -1165,7 +1242,7 @@ def _fit_bayesian_rounds(
             history.append(dict(record, round=index, round_iteration=record['iteration'],
                                 iteration=len(history) + 1))
     best = max(results, key=lambda r: r.best_score_)
-    return replace(best, search_history_=history, round_results_=tuple(results))
+    return replace(best, search_history_=history, round_results_=tuple(results), stage_name=stage_name)
 
 
 def _random_stage_observations(stages, *, n_components, prefix):
