@@ -20,7 +20,7 @@ from composite_krr.torch_runtime import (
     resolve_torch_dtype,
 )
 from composite_krr.packed_distances import PackedDistances, dense_distance
-from kernels import distance_spec_for_kernel
+from kernels import distance_spec_for_kernel, radial_torch
 from kernel_cache import (
     DistanceCache,
     FoldDistanceCache,
@@ -214,7 +214,7 @@ def composite_kernel_from_distances_pytorch(
     ):
         # One contiguous elementwise operation per block, across all panels.
         blocks = (d.values.view(1, -1) for d in distances)
-        packed = _additive_kernel(blocks, gammas, weights, torch)
+        packed = _additive_kernel(blocks, gammas, weights, torch, kernel_types)
         out = first_distance.unpack(packed.squeeze(1))
     else:
         # Stream host or mixed-layout distances one block at a time.
@@ -222,10 +222,10 @@ def composite_kernel_from_distances_pytorch(
             dense_distance(d).to(device, non_blocking=True) for d in distances
         )
         if additive:
-            out = _additive_kernel(blocks, gammas, weights, torch)
+            out = _additive_kernel(blocks, gammas, weights, torch, kernel_types)
         else:
             out = mix_kernel_terms(
-                (torch.exp(-gammas[:, i, None, None] * distance.unsqueeze(0))
+                (radial_torch(distance.unsqueeze(0), gammas[:, i, None, None], kernel_types[i])
                  for i, distance in enumerate(blocks)),
                 [weights[:, i, None, None] for i in range(weights.shape[1])],
                 products,
@@ -233,14 +233,14 @@ def composite_kernel_from_distances_pytorch(
     return out[0] if single_candidate else out
 
 
-def _additive_kernel(blocks, gammas, weights, torch):
-    out = (-gammas[:, 0, None, None] * next(blocks)).exp_()
+def _additive_kernel(blocks, gammas, weights, torch, kernel_types):
+    out = radial_torch(next(blocks), gammas[:, 0, None, None], kernel_types[0])
     out.mul_(weights[:, 0, None, None])
     if gammas.shape[1] > 1:
         term = torch.empty_like(out)
         for i, distance in enumerate(blocks, start=1):
-            torch.mul(-gammas[:, i, None, None], distance, out=term)
-            out.addcmul_(term.exp_(), weights[:, i, None, None])
+            radial_torch(distance, gammas[:, i, None, None], kernel_types[i], out=term)
+            out.addcmul_(term, weights[:, i, None, None])
             del distance
     return out
 

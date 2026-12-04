@@ -234,22 +234,55 @@ establish whether a term can be removed for a particular prediction task.
 
 ## Additive and multiplicative kernels
 
-Set `"search": {"kernel_family_cv": true}` to select Gaussian (RBF) versus
-Laplacian separately for each descriptor with exact cached KRR. The configured
-families are the starting assignment. After the random stages, visit blocks in
-descriptor order, scoring the alternative in the full composite kernel at
-0.5, 1 and 2 times the incumbent gamma rescaled by the ratio of the two
-training-fold median-distance prior centers. Keep a change only for a strict
-inner-CV improvement. Each block uses three slots from the Bayesian budget.
-The remaining Bayesian trials refine the retained assignment. Observations
-from a different assignment are excluded from Bayesian warm starts. The final
-fit compares all evaluated candidates by CV. Read the fitted family vector
-from `run_metrics.json` under `best_params.regressor__kernel_types` and pass
-it as `kernel_types` for saved-model prediction. During the sweep, RAM or VRAM holds the incumbent
-distances and the alternative distances for one descriptor at a time.
+Each descriptor has its own kernel and bandwidth. Set its `kernel` field to
+one of the following for NumPy or PyTorch, exact or Nyström, including cached
+scoring. For example, `{"id":"angular","path":"angular.npy","kernel":"matern52"}`.
+Let `z = gamma * ||x-y||²₂` after preprocessing, with `gamma = 1/(2ℓ²)`.
 
-Each descriptor defines one base kernel with its own bandwidth (`gamma`) and
-RBF or Laplacian type. JSON `kernel_products` uses descriptor IDs, so reordering
+| Kernel ID | Similarity |
+|---|---|
+| `rbf` | exp(−z) |
+| `laplacian` | exp(−gamma · ‖x−y‖₁) |
+| `matern32` | (1+t) exp(−t), t = √(6z) |
+| `matern52` | (1+t+t²/3) exp(−t), t = √(10z) |
+| `rational_quadratic` | 1/(1+z), fixed shape α = 1, independent of the KRR ridge penalty |
+
+The three new families reuse RBF squared Euclidean distances. PyTorch evaluates
+the kernels on the compute device, including CUDA and batched packed CV.
+Matérn uses a temporary polynomial buffer of at most 64 MiB for contiguous
+float64 batches during inference and CV. Alignment reporting runs on CPU.
+
+**Optional family selection.** With cached exact KRR, `"kernel_family_cv": true`
+in `search` still compares only RBF and Laplacian by default. To expand the
+search, include every starting kernel and at least two distinct choices.
+
+```json
+{
+  "search": {
+    "kernel_family_cv": true,
+    "kernel_family_candidates": ["rbf", "laplacian", "matern32", "matern52", "rational_quadratic"],
+    "bayesian": {"trials": 200}
+  }
+}
+```
+
+After the random stages, visit descriptors once in order. Compare each
+alternative in the full composite model against the same incumbent for that
+block. Try 0.5, 1 and 2 times its gamma, rescaled by the ratio of training-fold
+median-distance prior centers when switching metrics. Keep the best strict
+inner-CV improvement before visiting the next block. This greedy sweep can
+miss joint improvements and depends on the starting assignment and order.
+
+The sweep reserves `3 × descriptors × (families − 1)` Bayesian trial slots.
+Eight blocks and five choices use 96 of 200 slots, leaving 104 for joint
+continuous refinement. Leave at least one trial per Bayesian round. Only
+the incumbent distances and one alternate metric for the current block are
+needed. Observations from different assignments are excluded from Bayesian
+warm starts. The final fit uses the best CV result across all stages. Pass the
+fitted `best_params.regressor__kernel_types` from `run_metrics.json` as
+`kernel_types` for saved-model prediction.
+
+JSON `kernel_products` uses descriptor IDs, so reordering
 the descriptor list does not silently change the product definitions. The default
 `[]` preserves additive-only behavior. For four descriptors named `a`, `b`, `c`,
 and `d`, set:

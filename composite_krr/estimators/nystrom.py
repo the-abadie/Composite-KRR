@@ -16,6 +16,7 @@ from composite_krr.estimator_inputs import (
 from composite_krr.torch_runtime import require_torch, resolve_torch
 from kernels import (
     distance_spec_for_kernel,
+    radial_numpy, radial_torch,
     pairwise_cross_lp_distance,
     pairwise_cross_lp_distance_pytorch,
     pairwise_self_lp_distance,
@@ -500,7 +501,7 @@ def _composite_self_kernel_numpy(
                 squared=spec.squared,
                 dtype=dtype,
             )
-            component = _kernel_from_distance_numpy(distance, gamma=gamma, weight=1.0)
+            component = radial_numpy(distance, gamma, kernel_type, out=distance)
             yield component
 
     return mix_kernel_terms(base_kernels(), weights, kernel_products)
@@ -531,18 +532,10 @@ def _composite_cross_kernel_numpy(
                 squared=spec.squared,
                 dtype=dtype,
             )
-            component = _kernel_from_distance_numpy(distance, gamma=gamma, weight=1.0)
+            component = radial_numpy(distance, gamma, kernel_type, out=distance)
             yield component
 
     return mix_kernel_terms(base_kernels(), weights, kernel_products)
-
-
-def _kernel_from_distance_numpy(distance, *, gamma: float, weight: float) -> NDArray:
-    component = np.asarray(distance)
-    np.multiply(component, -float(gamma), out=component, casting="unsafe")
-    np.exp(component, out=component)
-    component *= float(weight)
-    return component
 
 
 def _nystrom_normalizer_numpy(
@@ -596,11 +589,7 @@ def _composite_self_kernel_pytorch(
                 dtype=dtype,
                 device=str(device),
             )
-            component = _kernel_from_distance_pytorch(
-                distance,
-                gamma=gamma,
-                weight=1.0,
-            )
+            component = radial_torch(distance, gamma, kernel_type, out=distance)
             yield component
 
     return mix_kernel_terms(base_kernels(), weights, kernel_products)
@@ -633,18 +622,10 @@ def _composite_cross_kernel_pytorch(
                 dtype=dtype,
                 device=str(device),
             )
-            component = _kernel_from_distance_pytorch(
-                distance,
-                gamma=gamma,
-                weight=1.0,
-            )
+            component = radial_torch(distance, gamma, kernel_type, out=distance)
             yield component
 
     return mix_kernel_terms(base_kernels(), weights, kernel_products)
-
-
-def _kernel_from_distance_pytorch(distance, *, gamma, weight):
-    return torch_exp_scaled(distance, gamma=gamma, weight=weight)
 
 
 def torch_exp_scaled(distance, *, gamma, weight):

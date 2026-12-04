@@ -1,16 +1,9 @@
-"""Coordinate search over exact Gaussian/Laplacian kernel assignments."""
+"""Coordinate search over exact kernel assignments."""
 from dataclasses import replace
 
 import numpy as np
 
 from composite_krr.bandwidth import _gamma_centers_from_distance_cache
-
-
-def alternate_families(families):
-    opposite = {"rbf": "laplacian", "laplacian": "rbf"}
-    if any(family not in opposite for family in families):
-        raise ValueError("Kernel-family CV requires Gaussian or Laplacian descriptors.")
-    return [opposite[family] for family in families]
 
 
 def replace_component(cache, alternate, index):
@@ -29,22 +22,38 @@ def replace_component(cache, alternate, index):
                    kernel_types=updated(cache.kernel_types, alternate.kernel_types[0]))
 
 
-def try_family_flip(cache, alternate, index, params, score, bounds, original_center, *, prefix, fit):
-    """Test the opposite family at three bandwidths, keeping a strict improvement."""
-    other_center, = _gamma_centers_from_distance_cache(alternate, [bounds])
-    trial_cache = replace_component(cache, alternate, index)
+def search_block(cache, index, params, score, bounds, center, options, *, prefix, fit, build):
+    """Compare all families to the same incumbent, sharing distances by metric."""
+    initial = cache.kernel_types[index]
     gammas = params[prefix + "gammas"]
-    equivalent = gammas[index] * other_center / original_center
-    candidates = []
-    for factor in (0.5, 1.0, 2.0):
-        gamma = float(np.clip(factor * equivalent, *bounds))
-        trial_gammas = [*gammas[:index], gamma, *gammas[index + 1:]]
-        candidates.append({key: [value] for key, value in
-                           (params | {prefix + "gammas": trial_gammas,
-                                      prefix + "kernel_types": trial_cache.kernel_types}).items()})
-    stage = fit(cache.names[index], trial_cache, candidates)
-    if stage.best_score_ > score:
-        params = {key: value for key, value in stage.best_params_.items()
-                  if key != prefix + "kernel_types"}
-        return trial_cache, params, stage.best_score_, stage
-    return cache, params, score, stage
+    best = cache, params, score
+    stages = []
+    other_cache = None
+    for family in options:
+        if family == initial:
+            continue
+        if (family == "laplacian") == (initial == "laplacian"):
+            source, trial_center = cache, center
+        else:
+            if other_cache is None:
+                alternate = build(index, family)
+                other_center, = _gamma_centers_from_distance_cache(alternate, [bounds])
+                other_cache = replace_component(cache, alternate, index)
+            source, trial_center = other_cache, other_center
+        types = list(cache.kernel_types)
+        types[index] = family
+        trial_cache = replace(source, kernel_types=types)
+        equivalent = gammas[index] * trial_center / center
+        candidates = []
+        for factor in (0.5, 1.0, 2.0):
+            gamma = float(np.clip(factor * equivalent, *bounds))
+            trial_gammas = [*gammas[:index], gamma, *gammas[index + 1:]]
+            trial = params | {prefix + "gammas": trial_gammas, prefix + "kernel_types": types}
+            candidates.append({key: [value] for key, value in trial.items()})
+        stage = fit(cache.names[index], trial_cache, candidates)
+        stages.append(stage)
+        if stage.best_score_ > best[2]:
+            winner = {key: value for key, value in stage.best_params_.items()
+                      if key != prefix + "kernel_types"}
+            best = trial_cache, winner, stage.best_score_
+    return *best, stages

@@ -1,7 +1,7 @@
 """The versioned configuration model; defaults and JSON Schema live here."""
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
@@ -15,7 +15,17 @@ UnitFraction = Annotated[float, Field(gt=0, le=1, allow_inf_nan=False)]
 Text = Annotated[str, Field(min_length=1)]
 Bounds = Annotated[list[PositiveFloat], Field(min_length=2, max_length=2)]
 PCAComponents = PositiveInt | Fraction | Literal["mle"] | None
-KernelType = Literal["rbf", "laplacian", "linear", "poly", "polynomial", "sigmoid", "cosine", "chi2", "additive_chi2"]
+DistanceKernel = Literal["rbf", "laplacian", "matern32", "matern52", "rational_quadratic"]
+KernelType = Literal[DistanceKernel, "linear", "poly", "polynomial", "sigmoid", "cosine", "chi2", "additive_chi2"]
+
+
+def family_search_options(initial, candidates):
+    options = ("rbf", "laplacian") if candidates is None else tuple(candidates)
+    if len(options) < 2 or len(set(options)) != len(options) or not set(options) <= set(get_args(DistanceKernel)):
+        raise ValueError("kernel_family_candidates requires at least two distinct distance kernels.")
+    if not set(initial) <= set(options):
+        raise ValueError("Include every starting descriptor kernel in search.kernel_family_candidates.")
+    return options
 
 
 class ConfigModel(BaseModel):
@@ -182,7 +192,9 @@ class SearchConfig(ConfigModel):
         return values
 
     kernel_family_cv: bool = Field(default=False, exclude_if=lambda value: not value,
-        description="Use three Bayesian trial slots per descriptor for Gaussian/Laplacian family selection by inner CV.")
+        description="Use three Bayesian trial slots per alternative per descriptor for inner-CV family selection.")
+    kernel_family_candidates: list[DistanceKernel] | None = Field(default=None, exclude_if=lambda v: v is None,
+        description="Distinct families including all starting kernels. Defaults to rbf and laplacian.")
     alpha_bounds: Bounds = Field(default_factory=lambda: [1e-9, 1e2])
     gamma_bounds: Bounds | Annotated[list[Bounds], Field(min_length=1)] = Field(default_factory=lambda: [1e-9, 1e2])
     random: RandomSearchConfig = Field(default_factory=RandomSearchConfig)
@@ -298,12 +310,13 @@ class RunConfig(ConfigModel):
         if (self.reporting.kernel_contributions and contribution_trials is not None
                 and 0 < contribution_trials < self.search.bayesian.rounds):
             raise ValueError("Contribution Bayesian trial cap must cover the configured number of rounds, or be zero.")
+        if self.search.kernel_family_candidates is not None and not self.search.kernel_family_cv:
+            raise ValueError("kernel_family_candidates requires kernel_family_cv=true.")
         if self.search.kernel_family_cv:
             if self.model.backend != "exact" or not self.execution.distance_cache.enabled:
                 raise ValueError("Kernel-family CV requires cached exact KRR.")
-            if any(d.kernel not in {"rbf", "laplacian"} for d in self.descriptors):
-                raise ValueError("Kernel-family CV requires rbf or laplacian base kernels.")
-            remaining = self.search.bayesian.trials - 3 * len(self.descriptors)
+            options = family_search_options([d.kernel for d in self.descriptors], self.search.kernel_family_candidates)
+            remaining = self.search.bayesian.trials - 3 * len(self.descriptors) * (len(options) - 1)
             if remaining < self.search.bayesian.rounds:
                 raise ValueError("Kernel-family CV must leave one trial per Bayesian round.")
         names = [descriptor.id for descriptor in self.descriptors]
@@ -333,6 +346,6 @@ class RunConfig(ConfigModel):
         ):
             raise ValueError("Non-default distance-cache storage requires exact PyTorch KRR.")
         if self.execution.backend == "pytorch" or self.model.backend == "nystrom":
-            if any(d.kernel not in {"rbf", "laplacian"} for d in self.descriptors):
-                raise ValueError("PyTorch and Nystrom require rbf or laplacian base kernels.")
+            if any(d.kernel not in get_args(DistanceKernel) for d in self.descriptors):
+                raise ValueError("PyTorch and Nystrom require a distance kernel (rbf or laplacian, matern32, matern52, rational_quadratic).")
         return self

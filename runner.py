@@ -221,6 +221,7 @@ def _execute(spec):
         y_train_val,
         n_components=DESCRIPTOR_ORDER,
         kernel_family_cv=spec.search.kernel_family_cv,
+        kernel_family_candidates=spec.search.kernel_family_candidates,
         task_couplings=task_couplings,
         alpha_bounds=spec.search.alpha_bounds,
         gamma_bounds=spec.search.gamma_bounds,

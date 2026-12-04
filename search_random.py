@@ -540,6 +540,7 @@ def staged_random_search_cv(
     search_output_dir=None,
     search_context: dict | None = None,
     kernel_family_cv: bool = False,
+    kernel_family_candidates=None,
     task_couplings=None,
     cached_scoring_backend: str = "numpy",
     pytorch_device: str | None = "auto",
@@ -572,11 +573,16 @@ def staged_random_search_cv(
         raise ValueError("bayesian_rounds must be a positive integer.")
     if n_trials_bayesian and bayesian_rounds > n_trials_bayesian:
         raise ValueError("Bayesian rounds cannot exceed the positive total trial cap.")
+    if kernel_family_candidates is not None and not kernel_family_cv:
+        raise ValueError("kernel_family_candidates requires kernel_family_cv=True.")
     dense_bayesian_trials = n_trials_bayesian
     if kernel_family_cv:
         if is_nystrom_regressor(extract_regressor(estimator)) or not use_distance_cache:
             raise ValueError("Kernel-family CV requires cached exact KRR.")
-        dense_bayesian_trials = (dense_bayesian_trials or 0) - 3 * n_components
+        from config_schema import family_search_options
+        initial = resolve_sequence("kernel_types", extract_regressor(estimator).kernel_types, n_components, "rbf")
+        options = family_search_options(initial, kernel_family_candidates)
+        dense_bayesian_trials = (dense_bayesian_trials or 0) - 3 * n_components * (len(options) - 1)
         if dense_bayesian_trials < bayesian_rounds:
             raise ValueError("Kernel-family CV must leave one trial per Bayesian round.")
     from config_schema import TPESamplerConfig
@@ -615,6 +621,8 @@ def staged_random_search_cv(
         settings["task_couplings"] = task_couplings
     if kernel_family_cv:
         settings.update(kernel_family_cv=True, dense_bayesian_trials=dense_bayesian_trials)
+        if kernel_family_candidates is not None:
+            settings["kernel_family_candidates"] = list(options)
     manager = (SearchJournal(search_output_dir, settings=settings, context=search_context)
                if search_output_dir is not None else nullcontext(None))
     with manager as journal:
@@ -906,7 +914,7 @@ def staged_random_search_cv(
         bayes_score = best_random_stage.best_score_
         reuse_random = bayesian_reuse_observations
         if kernel_family_cv:
-            from kernel_family import alternate_families, try_family_flip
+            from kernel_family import search_block
             from sklearn.model_selection import check_cv
             start = stage_clock()
             initial_types = scoring_distance_cache.kernel_types
@@ -929,7 +937,7 @@ def staged_random_search_cv(
 
             # Keep the incumbent and one alternate block. Winning distances replace
             # their predecessors before preparing the next block, including on CUDA.
-            for index, family in enumerate(alternate_families(initial_types)):
+            def build_alternate(index, family):
                 alternate = build_distance_cache(
                     blocks[:, index:index + 1], y, frozen_cv,
                     names=[scoring_distance_cache.names[index]], kernel_types=[family],
@@ -941,16 +949,18 @@ def staged_random_search_cv(
                     distance_backend=normalize_cached_scoring_backend(cached_scoring_backend),
                     pytorch_device=pytorch_device, pytorch_devices=pytorch_devices,
                 )
-                alternate = _prepare_scoring_distance_cache(
+                return _prepare_scoring_distance_cache(
                     alternate, cached_scoring_backend=cached_scoring_backend, pytorch_device=pytorch_device,
                     pytorch_devices=pytorch_devices, dtype=distance_dtype,
                 )
-                scoring_distance_cache, final_params, bayes_score, stage = try_family_flip(
-                    scoring_distance_cache, alternate, index, final_params, bayes_score,
-                    component_gamma_bounds[index], initial_centers[index], prefix=prefix, fit=fit_flip,
+
+            for index, center in enumerate(initial_centers):
+                scoring_distance_cache, final_params, bayes_score, stages = search_block(
+                    scoring_distance_cache, index, final_params, bayes_score,
+                    component_gamma_bounds[index], center, options, prefix=prefix,
+                    fit=fit_flip, build=build_alternate,
                 )
-                family_stages.append(stage)
-                del alternate
+                family_stages.extend(stages)
             estimator = _clone_with_params(estimator, prefix=prefix, kernel_types=scoring_distance_cache.kernel_types)
             reuse_random = reuse_random and scoring_distance_cache.kernel_types == initial_types
             if journal:

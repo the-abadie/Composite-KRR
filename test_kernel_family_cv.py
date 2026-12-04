@@ -1,4 +1,5 @@
 """The recorded family, CV objective and refit must describe the same estimator."""
+import importlib.util
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -11,6 +12,9 @@ from sklearn.model_selection import cross_val_score
 
 import test_search_evidence as fixtures
 from search_random import staged_random_search_cv
+
+
+ALL_FAMILIES = ["rbf", "laplacian", "matern32", "matern52", "rational_quadratic"]
 
 
 class KernelFamilyTests(unittest.TestCase):
@@ -30,23 +34,36 @@ class KernelFamilyTests(unittest.TestCase):
             references.extend(weakref.ref(array) for fold in result.folds for array in fold.train_distances)
             return result
 
-        options = fixture.options() | dict(kernel_family_cv=True, n_trials_bayesian=10)
+        options = fixture.options() | dict(kernel_family_cv=True, n_trials_bayesian=28,
+                                           kernel_family_candidates=ALL_FAMILIES)
         with patch("search_random.build_distance_cache", new=track_cache):
             staged_random_search_cv(fixture.estimator(), fixture.X, fixture.y, **options)
         self.assertEqual(built, [["first", "second"], ["first"], ["second"]])
 
     def test_fold_scores_refit_and_budget(self):
+        self.check_sweep(None, 2)
+        self.check_sweep(ALL_FAMILIES, 8)
+
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
+    def test_torch_sweep_against_direct_numpy_refits(self):
+        import torch
+        for device in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []):
+            self.check_sweep(ALL_FAMILIES, 8, cached_scoring_backend="pytorch",
+                             pytorch_device=device, pytorch_candidate_batch_size=3)
+
+    def check_sweep(self, candidates, stages, **backend):
         case = fixtures.SearchEvidenceTests()
         case.setUp()
-        options = case.options() | dict(kernel_family_cv=True, n_trials_bayesian=10,
-                                        bayesian_reuse_observations=True, refit=True)
+        options = case.options() | dict(kernel_family_cv=True, n_trials_bayesian=3 * stages + 4,
+                                        kernel_family_candidates=candidates,
+                                        bayesian_reuse_observations=True, refit=True, **backend)
         with TemporaryDirectory() as out:
             result = staged_random_search_cv(case.estimator(), case.X, case.y,
                                              search_output_dir=out, **options)
             events = fixtures.read_events(Path(out) / "search_history.jsonl")
         trials = [e for e in events if e["event"] == "trial"]
-        self.assertEqual(len(trials), 19)
-        self.assertEqual(len(result.family_stages), 2)
+        self.assertEqual(len(trials), 13 + 3 * stages)
+        self.assertEqual(len(result.family_stages), stages)
         for stage in result.family_stages:
             for idx, params in enumerate(stage.cv_results_["params"]):
                 real = clone(case.estimator()).set_params(**params)

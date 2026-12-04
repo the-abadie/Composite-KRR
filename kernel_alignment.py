@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 
 import numpy as np
-from sklearn.metrics.pairwise import pairwise_kernels
+from kernels import pairwise_kernel
 from sklearn.utils.validation import check_is_fitted
 
 logger = logging.getLogger("kernel-alignment")
@@ -134,9 +134,9 @@ def analyze_kernel_alignment(
             block = np.stack(X[selected, i]).astype(regressor.compute_dtype_)
             block = block.reshape(n_samples, -1)
             transformed = np.asarray(preprocessor.transform(block), dtype=regressor.compute_dtype_)
-            bases.append(np.asarray(pairwise_kernels(
-                transformed, metric=regressor.kernel_types_[i], filter_params=True,
-                gamma=regressor.gammas_[i], n_jobs=1,
+            bases.append(np.asarray(pairwise_kernel(
+                transformed, metric=regressor.kernel_types_[i],
+                gamma=regressor.gammas_[i],
             ), dtype=np.float64))
     for index, term_factors in enumerate(factors):
         term = {"index": index, "label": labels[index],

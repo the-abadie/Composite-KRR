@@ -23,6 +23,7 @@ from composite_krr.estimator_inputs import (
 )
 from kernels import (
     KernelDistanceSpec,
+    radial_numpy,
     UnsupportedDistanceKernelError as UnsupportedDistanceKernelError,
     distance_spec_for_kernel,
     pairwise_cross_lp_distance,
@@ -958,7 +959,7 @@ def composite_kernel_from_distances(
         if out is not None and out.shape != first_distance.shape:
             raise ValueError("out must have the same shape as the distances.")
         return mix_kernel_terms(
-            (np.exp(-float(gamma) * distance) for distance, gamma in zip(distances, gammas)),
+            (radial_numpy(d, g, k) for d, g, k in zip(distances, gammas, kernel_types)),
             weights, products, out=out,
         )
     if out is None:
@@ -989,8 +990,7 @@ def composite_kernel_from_distances(
 
         distance_spec_for_kernel(kernel_type)
         component = out if component_index == 0 else temp
-        np.multiply(distance, -gamma, out=component, casting="unsafe")
-        np.exp(component, out=component)
+        radial_numpy(distance, gamma, kernel_type, out=component)
         component *= weight
 
         if component_index > 0:

@@ -7,7 +7,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from class_CompositeKRR import KernelComponent
 from composite_krr.torch_runtime import resolve_torch as _resolve_torch
-from kernels import distance_spec_for_kernel
+from kernels import distance_spec_for_kernel, radial_torch
 from composite_krr.task_kernel import fit_task_kernel, solve_task_kernel
 from kernel_mixing import mix_kernel_terms, resolve_kernel_products, validate_kernel_parameters
 from target_utils import as_target_array, as_target_matrix, maybe_squeeze_single_target
@@ -245,7 +245,7 @@ def _base_kernels_torch(X_left_blocks, X_right_blocks, components, *, torch):
 
 def _kernel_component_torch(X_left, X_right, *, component: KernelComponent, torch):
     spec = distance_spec_for_kernel(component.kernel_type)
-    if spec.kernel_type == "rbf":
+    if spec.squared:
         kernel = _squared_euclidean_distance(X_left, X_right, torch=torch)
     elif spec.kernel_type == "laplacian":
         kernel = torch.cdist(X_left, X_right, p=1)
@@ -254,9 +254,7 @@ def _kernel_component_torch(X_left, X_right, *, component: KernelComponent, torc
             f'Unsupported PyTorch exact kernel "{component.kernel_type}".'
         )
 
-    kernel.mul_(-float(component.gamma))
-    kernel.exp_()
-    return kernel
+    return radial_torch(kernel, float(component.gamma), spec.kernel_type, out=kernel)
 
 
 def _squared_euclidean_distance(X_left, X_right, *, torch):

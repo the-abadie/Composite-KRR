@@ -27,7 +27,7 @@ def distance_spec_for_kernel(kernel_type: str) -> KernelDistanceSpec:
         )
 
     kernel_type = kernel_type.lower()
-    if kernel_type == "rbf":
+    if kernel_type in ("rbf", "matern32", "matern52", "rational_quadratic"):
         return KernelDistanceSpec(kernel_type=kernel_type, p=2, squared=True)
     if kernel_type == "laplacian":
         return KernelDistanceSpec(kernel_type=kernel_type, p=1, squared=False)
@@ -196,3 +196,69 @@ def pairwise_cross_lp_distance(
             dist[i0:i1, j0:j1] = np.sum(diff**p, axis=2) ** (1.0 / p)
 
     return dist
+
+
+def radial_numpy(distance, gamma, family, *, out=None):
+    """Transform a cached distance without mutating it unless out aliases it."""
+    family = distance_spec_for_kernel(family).kernel_type
+    if family in ("rbf", "laplacian"):
+        z = np.multiply(distance, -float(gamma), out=out)
+        return np.exp(z, out=z)
+    z = np.multiply(distance, float(gamma), out=out)
+    if family == "rational_quadratic":
+        z += 1
+        return np.reciprocal(z, out=z)
+    # gamma = 1/(2 length_scale**2). Beyond t=800 even float64
+    # rounds the kernel to zero. Limit before forming the polynomial.
+    np.minimum(z, 640000, out=z)
+    z *= 6 if family == "matern32" else 10
+    np.sqrt(z, out=z)
+    factor = 1 + z
+    if family == "matern52":
+        factor += z * z / 3
+    np.exp(np.negative(z, out=z), out=z)
+    return np.multiply(z, factor, out=z)
+
+
+def radial_torch(distance, gamma, family, *, out=None):
+    """Vectorized device operations for scalar and batched bandwidths."""
+    family = distance_spec_for_kernel(family).kernel_type
+    exponential = family in ("rbf", "laplacian")
+    scale = -gamma if exponential else gamma
+    if out is None:
+        z = distance * scale
+    else:
+        from composite_krr.torch_runtime import require_torch
+        z = require_torch().mul(distance, scale, out=out)
+    if exponential:
+        return z.exp_()
+    if family == "rational_quadratic":
+        return z.add_(1).reciprocal_()
+
+    # Bound polynomial scratch space to 64 MiB for contiguous float64 batches.
+    # Splitting views does not copy the distance cache or synchronize CUDA.
+    scale = 6 if family == "matern32" else 10
+    if z.requires_grad:
+        t = (z.clamp_max(640000) * scale).sqrt()
+        factor = 1 + t if family == "matern32" else 1 + t + t.square() / 3
+        return factor * (-t).exp()
+    z.clamp_max_(640000).mul_(scale).sqrt_()
+    chunks = z.view(-1).split(2**23) if z.is_contiguous() and z.numel() > 2**23 else (z,)
+    for t in chunks:
+        factor = t + 1
+        if family == "matern52":
+            factor.addcmul_(t, t, value=1 / 3)
+        t.neg_().exp_().mul_(factor)
+        del factor
+    return z
+
+
+def pairwise_kernel(X, Y=None, *, metric, gamma):
+    """Direct NumPy fit, prediction and alignment share the same kernel map."""
+    if metric.lower() in ("matern32", "matern52", "rational_quadratic"):
+        distance = (pairwise_self_lp_distance(X, 2, squared=True, dtype=X.dtype)
+                    if Y is None or Y is X else
+                    pairwise_cross_lp_distance(X, Y, 2, squared=True, dtype=X.dtype))
+        return radial_numpy(distance, gamma, metric, out=distance)
+    from sklearn.metrics.pairwise import pairwise_kernels
+    return pairwise_kernels(X, Y, metric=metric, gamma=gamma, filter_params=True, n_jobs=1)

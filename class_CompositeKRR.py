@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.linalg import solve
-from sklearn.metrics.pairwise import pairwise_kernels
+from kernels import pairwise_kernel
 
 from composite_krr.task_kernel import fit_task_kernel, solve_task_kernel
 from kernel_mixing import mix_kernel_terms, resolve_kernel_products, validate_kernel_parameters
@@ -153,11 +153,10 @@ class CompositeKRR:
                     f"counts: {X_left.shape[1]} and {X_right.shape[1]}."
                 )
 
-            K = pairwise_kernels(
+            K = pairwise_kernel(
                 X_left,
                 X_right,
                 metric=component.kernel_type,
-                filter_params=True,
                 gamma=component.gamma,
             )
             yield np.asarray(K, dtype=self.dtype)
