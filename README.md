@@ -35,6 +35,49 @@ with an independent optimizer-seed option. Search widths, TPE settings and
 meaningful-progress patience are configurable. See [search controls and saved
 evidence](docs/search-evidence.md) for the complete config and artifact format.
 
+## Extensive energy readouts
+
+Exact KRR optionally fits an elemental reference and/or learns energy per atom
+before the configured target normalization. The existing descriptor arrays, feature preprocessing and kernel geometry stay
+unchanged. For example, use this structured target configuration.
+
+```json
+"target": {
+  "path": "energies.npy",
+  "normalization": "standard",
+  "readout": {
+    "descriptor": "block0",
+    "size_column": 0,
+    "elemental_baseline": "counts",
+    "per_atom": true
+  }
+}
+```
+
+The reference block contains N in `size_column` and elemental coordinates in all
+other columns. `elemental_baseline="counts"` uses absolute counts.
+`"fractions"` reconstructs counts by multiplying the elemental fractions by N.
+Both require nonnegative integral counts summing to positive integer N. The
+baseline uses through-origin SVD least squares, excluding the redundant N
+column and fitting no intercept. `"none"` disables the baseline. Set `per_atom`
+independently. Enable at least one of the two options.
+
+Each CV fold fits its own elemental reference on training labels, subtracts
+that reference, optionally divides by N, and then fits the target preprocessor.
+Predictions invert these operations before original-unit CV scoring and held-out
+evaluation. The final refit uses only the outer-training/CV pool. There is no
+test fitting, clipping, descriptor rescaling, extra kernel, or automatic change
+to the search budget. Per-atom target scaling alone does not impose fragment
+additivity on a model using the original global descriptors.
+
+Native artifacts retain final coefficients/settings in `target_readout.json`
+and actual cached CV-fold coefficients, target scalers and index hashes in
+`target_readout_cv.json`. Both are checksummed in `run_metrics.json`. Target
+alignment remains in original energy units. This option currently requires
+exact KRR, original-unit search/alignment, no `model.linear_baseline` and no
+kernel-contribution ablations. The legacy uppercase view and saved-coefficient
+inference helper reject this option explicitly.
+
 ## Kernel alignment analysis
 
 Enable post-fit centered kernel alignment (CKA) in a structured run config:
@@ -275,7 +318,18 @@ reuses each fold's Cholesky factor. The smooth absolute loss uses epsilon
 equal to 0.0001 times the fold's training target scale. All selection uses
 exact mean validation MAE in original units, including line-search evaluations.
 
-Use one standard-scaled target, a fixed seed, float64 exact PyTorch KRR,
+The optional `"g1_adaptive"` arm uses the same sibling control. After the Sobol
+screen, it sets epsilon separately for each fold to 1% of that fold's MAE at
+the best overall screen point, clipped to [1e-12, 1e-6] times the original
+training target standard deviation. It freezes epsilon during refinement.
+The `g1_smoothing` journal event records the values. The ordinary `"g1"`
+arm keeps its original 1e-4 multiplier on the raw target standard deviation.
+
+For either arm, use standard scaling without a readout, or an extensive
+readout with `target.normalization = "yeojohnson_bounded_standard"` and
+`target.yeojohnson_bounds = [0.0, 2.0]`. The latter differentiates through
+the inverse power transform and the atom-count scaling in original units.
+Use one target, a fixed seed, float64 exact PyTorch KRR,
 device or device_packed caching, and additive RBF or Laplacian blocks.
 Family selection, linear baselines and contribution reruns are unsupported.
 

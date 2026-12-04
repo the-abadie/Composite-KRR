@@ -74,10 +74,35 @@ class DescriptorConfig(ConfigModel):
         return self
 
 
+class ExtensiveReadoutConfig(ConfigModel):
+    descriptor: Text = Field(description="Raw composition descriptor ID; other blocks and kernels are unchanged.")
+    size_column: NonnegativeInt = Field(default=0, description="Positive integer atom-count column; excluded from elemental baseline design.")
+    elemental_baseline: Literal["none", "counts", "fractions"] = Field(default="none", description="Training-only, through-origin elemental least squares on all remaining columns; fractions are multiplied by N first.")
+    per_atom: bool = Field(default=False, description="Divide residual target by atom count before target normalization; reconstruct original energy units before CV scoring and prediction.")
+
+    @model_validator(mode="after")
+    def nontrivial_readout(self):
+        if not self.per_atom and self.elemental_baseline == "none":
+            raise ValueError("An extensive readout must enable per_atom or an elemental_baseline.")
+        return self
+
+
 class TargetConfig(ConfigModel):
     path: Text
     name: Text | Annotated[list[Text], Field(min_length=1)] = "target"
     normalization: Literal["none", "standard", "log", "log1p", "log_standard", "log1p_standard", "boxcox_standard", "yeojohnson_standard", "yeojohnson_bounded_standard", "negate_log_standard", "negate_boxcox_standard", "asinh_iqr_standard", "signed_sqrt_standard", "cbrt_standard", "signed_log_iqr_standard", "asinh_median_iqr_standard"] = "standard"
+    yeojohnson_bounds: list[float] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description="Explicit bounds for bounded Yeo–Johnson. This engine supports [0, 2].")
+    readout: ExtensiveReadoutConfig | None = Field(default=None, exclude_if=lambda value: value is None,
+        description="Optional training-only elemental reference and/or per-atom target readout, applied before target normalization.")
+
+
+    @model_validator(mode="after")
+    def bounded_power(self):
+        if self.yeojohnson_bounds is not None and (
+                self.normalization != "yeojohnson_bounded_standard" or self.yeojohnson_bounds != [0., 2.]):
+            raise ValueError("Explicit yeojohnson_bounds require bounded Yeo–Johnson with [0, 2].")
+        return self
 
 
 class RandomSplit(ConfigModel):
@@ -194,7 +219,7 @@ class FamilySchedule(ConfigModel):
 
 
 class SearchConfig(ConfigModel):
-    paired_optimizer: Literal["control", "g1"] | None = Field(default=None, exclude_if=lambda v: v is None,
+    paired_optimizer: Literal["control", "g1", "g1_adaptive"] | None = Field(default=None, exclude_if=lambda v: v is None,
         description="Time the usual search or run G1 against a sibling control on the same device.")
     seed: Seed | None = Field(default=None, description="Optimizer seed; null inherits the run/split seed.")
     history_batch_size: PositiveInt = Field(default=32, description="Maximum cached candidates per durable history checkpoint; rounded up to the GPU candidate batch size.")
@@ -342,9 +367,12 @@ class RunConfig(ConfigModel):
                     or self.model.backend != "exact" or self.model.linear_baseline or self.kernel_products
                     or self.search.kernel_family_cv or self.reporting.kernel_contributions
                     or self.search.scoring != "neg_mean_absolute_error" or self.search.target_space != "original"
-                    or self.target.normalization != "standard" or not isinstance(self.target.name, str)
+                    or not isinstance(self.target.name, str)
+                    or not (self.target.normalization == "standard" and self.target.readout is None
+                            or self.target.normalization == "yeojohnson_bounded_standard"
+                            and self.target.readout is not None and self.target.yeojohnson_bounds == [0., 2.])
                     or self.seed is None or any(d.kernel not in ("rbf", "laplacian") for d in self.descriptors)):
-                raise ValueError("Paired G1 requires seeded single-target standard-scaled original MAE, "
+                raise ValueError("Paired G1 requires seeded single-target original MAE (standard or bounded Yeo–Johnson readout), "
                                  "device-cached float64 Torch exact additive fixed RBF/Laplacian KRR.")
         schedule = self.search.family_schedule
         if schedule and (not self.search.kernel_family_cv or self.kernel_products):
@@ -366,6 +394,15 @@ class RunConfig(ConfigModel):
         names = [descriptor.id for descriptor in self.descriptors]
         if len(set(names)) != len(names):
             raise ValueError("Descriptor ids must be unique.")
+        if self.target.readout is not None:
+            if self.target.readout.descriptor not in names:
+                raise ValueError("target.readout.descriptor must name a descriptor ID.")
+            if self.model.backend != "exact" or self.model.linear_baseline is not None:
+                raise ValueError("target.readout requires exact KRR and model.linear_baseline=null.")
+            if self.search.target_space != "original" or self.reporting.kernel_contributions:
+                raise ValueError("target.readout requires original-unit scoring and disabled contribution ablations.")
+            if self.reporting.kernel_alignment.target_space != "original":
+                raise ValueError("target.readout target alignment currently requires original target units.")
         if self.model.linear_baseline is not None:
             if self.model.linear_baseline not in names:
                 raise ValueError("model.linear_baseline must name a descriptor ID.")

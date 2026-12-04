@@ -200,9 +200,16 @@ def _execute(spec):
         nystrom_eigenvalue_floor=spec.model.nystrom.eigenvalue_floor,
         linear_baseline=spec.model.linear_baseline,
     )
-    estimator = TransformedTargetRegressor(
+    estimator_type = TransformedTargetRegressor
+    readout_settings = {}
+    if spec.target.readout is not None:
+        from target_readout import ExtensiveTargetRegressor
+        estimator_type = ExtensiveTargetRegressor
+        readout_settings["readout"] = spec.target.readout.model_dump(mode="json")
+    estimator = estimator_type(
         regressor=base_estimator,
         transformer=preprocess.make_target_preprocessor(spec.target.normalization),
+        **readout_settings,
     )
 
     scoring = make_target_scorer(spec.search.scoring, spec.search.target_space)

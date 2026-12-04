@@ -83,3 +83,67 @@ class G1Tests(unittest.TestCase):
                 w = t["params"]["kernel_weights"]
                 self.assertAlmostEqual(sum(w), 1.)
                 self.assertGreaterEqual(min(w), 0.)
+
+    def test_readout_adjoint_and_original_energy(self):
+        from g1 import evaluate
+        from kernel_cache import build_distance_cache
+        from preprocess import make_target_preprocessor
+        from pytorch_backend import distance_cache_to_pytorch
+        from sklearn.model_selection import cross_val_score
+        from test_target_readout import TargetReadoutTests
+        data = TargetReadoutTests()
+        data.setUp()
+        est = data.estimator()
+        est.transformer = make_target_preprocessor("yeojohnson_bounded_standard")
+        raw = build_distance_cache(data.X, data.y, data.cv, names=est.regressor.names,
+            kernel_types=est.regressor.kernel_types, normalizations=est.regressor.normalizations,
+            target_transformer=est.transformer, target_readout=est.readout, n_jobs=1)
+        cache = distance_cache_to_pytorch(raw, device="cpu", dtype="float64")
+        p = np.r_[np.log([.03, .2, .3]), .4, .6]
+        eps = [1e-4, 2e-4, 3e-4]
+        errors, _, gradient = evaluate(cache, p, epsilons=eps)
+        expected = -cross_val_score(est, data.X, data.y, cv=data.cv, scoring="neg_mean_absolute_error")
+        np.testing.assert_allclose(errors, expected, rtol=1e-9)
+        for step in np.eye(5)*1e-5:
+            diff = evaluate(cache, p+step, False, eps)[1] - evaluate(cache, p-step, False, eps)[1]
+            np.testing.assert_allclose(diff/2e-5, gradient @ step/1e-5, rtol=2e-5, atol=2e-7)
+
+    def test_adaptive_readout_run(self):
+        from test_target_readout import TargetReadoutTests
+        data = TargetReadoutTests()
+        data.setUp()
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, values in [('composition', np.c_[data.size, data.counts]),
+                                 ('geometry', data.geometry), ('y', data.y)]:
+                np.save(root/f'{name}.npy', values)
+            for arm in ('control', 'g1', 'g1_adaptive'):
+                out = root/arm/'seed_1'
+                cfg = KRRConfig.from_mapping(dict(
+                    descriptors=[dict(id=name, path=str(root/f'{name}.npy'), kernel=kernel)
+                                 for name, kernel in [('composition','laplacian'),('geometry','rbf')]],
+                    target=dict(path=str(root/'y.npy'), normalization='yeojohnson_bounded_standard',
+                                yeojohnson_bounds=[0.,2.], readout=data.settings()),
+                    split=dict(mode='random', n_train=24, n_folds=3),
+                    search=dict(paired_optimizer=arm, random=dict(stage1=120, stage2=80, stage3=0),
+                                bayesian=dict(trials=10, rounds=1, batch_size=1)),
+                    reporting=dict(kernel_alignment=dict(enabled=True, include_target=True)),
+                    execution=dict(backend='pytorch', n_jobs=1, torch=dict(device='cpu'),
+                                   distance_cache=dict(n_jobs=1, storage='device_packed')),
+                    output=dict(directory=str(out)), verbosity=0))
+                run(cfg)
+                metrics = json.loads((out/'run_metrics.json').read_text())
+                self.assertAlmostEqual(metrics['mae'], np.abs(np.load(out/'y_predictions.npy')
+                                                              - np.load(out/'y_true.npy')).mean())
+                if arm == 'control':
+                    before = (out/'target_readout_cv.json').read_bytes()
+                    continue
+                self.assertEqual(before, (out/'target_readout_cv.json').read_bytes())
+                events = list(map(json.loads, (out/'search_history.jsonl').read_text().splitlines()))
+                scale = next(e for e in events if e['event']=='g1_smoothing')
+                raw_sd = np.array(scale['fold_training_sd'])
+                eps = raw_sd*1e-4 if arm=='g1' else np.minimum(raw_sd*1e-6, np.array(scale['screen_fold_mae'])*.01)
+                np.testing.assert_allclose(scale['refinement_epsilon'], eps)
+                self.assertTrue(any(e.get('rung',0)>0 for e in events))
+            with self.assertRaises(ValueError):
+                cfg.with_overrides({'target.yeojohnson_bounds':[-1.,2.]})

@@ -14,7 +14,8 @@ from scipy.stats import qmc
 from composite_krr.packed_distances import PackedDistances
 from composite_krr.torch_runtime import require_torch
 from postprocess import attach_random_search_history
-from pytorch_backend import composite_kernel_from_distances_pytorch
+from pytorch_backend import composite_kernel_from_distances_pytorch, _inverse_transform_tensor_pytorch
+from target_readout import ReadoutInverse
 
 
 class SearchClock:
@@ -29,9 +30,9 @@ class SearchClock:
                              visible_devices=os.getenv("CUDA_VISIBLE_DEVICES"))
         output = Path(spec.output.directory)
         if output.parent.name != self.arm:
-            raise ValueError("Expected output .../{control,g1}/<replicate> for paired search.")
+            raise ValueError("Expected output .../{control,g1,g1_adaptive}/<replicate> for paired search.")
         self.budget = None
-        if self.arm == "g1":
+        if self.arm != "control":
             path = output.parent.parent / "control" / output.name / "search_summary.json"
             summary = json.loads(path.read_text())
             record = summary["settings"]["search_timing"]
@@ -82,7 +83,29 @@ def _contract(distances, left, right, gamma, weights):
     return torch.cat((torch.stack(dg), torch.stack(dw)))
 
 
-def evaluate(cache, x, gradient=True):
+def _fold_scale(fold):
+    transformer = fold.target_transformer
+    sd = transformer.training_sd if isinstance(transformer, ReadoutInverse) else transformer.scale_
+    return float(sd[0]) or 1.
+
+
+def _inverse_and_slope(transformer, values):
+    """Recover total energy and dE/dz from standardized per-atom residual z."""
+    if not isinstance(transformer, ReadoutInverse):
+        sd = float(transformer.scale_[0])
+        return values * sd + float(transformer.mean_[0]), sd
+    torch = require_torch()
+    power = transformer.transformer
+    residual = _inverse_transform_tensor_pytorch(power, values[:, None]).flatten()
+    n = torch.as_tensor(transformer.scale, device=values.device, dtype=values.dtype).flatten()
+    reference = torch.as_tensor(transformer.baseline, device=values.device, dtype=values.dtype).flatten()
+    # Reciprocal derivative of the forward Yeo–Johnson map, including λ=0 and 2.
+    exponent = (1. - float(power.lambdas_[0])) * residual.sign()
+    slope = (1. + residual.abs()).pow(exponent) * float(power._scaler.scale_[0]) * n
+    return residual * n + reference, slope
+
+
+def evaluate(cache, x, gradient=True, epsilons=None):
     """Coordinates are log(alpha), log(gammas), then simplex weights."""
     torch = require_torch()
     with torch.no_grad():
@@ -91,21 +114,20 @@ def evaluate(cache, x, gradient=True):
         alpha, gamma, weights = params[0].exp(), params[1:n+1].exp(), params[n+1:]
         opts = dict(gammas=gamma, weights=weights, kernel_types=cache.kernel_types)
         rows = []
-        for fold in cache.folds:
+        for i, fold in enumerate(cache.folds):
             train = composite_kernel_from_distances_pytorch(fold.train_distances, **opts)
             train.diagonal().add_(alpha)
             factor = torch.linalg.cholesky(train)
             del train
             c = torch.cholesky_solve(fold.y_train_transformed.reshape(-1, 1), factor).flatten()
             val = composite_kernel_from_distances_pytorch(fold.validation_train_distances, **opts)
-            scaler = fold.target_transformer
-            sd = float(scaler.scale_[0])
-            error = (val @ c) * sd + float(scaler.mean_[0]) - fold.y_validation_torch.flatten()
-            eps = 1e-4 * sd
+            prediction, slope = _inverse_and_slope(fold.target_transformer, val @ c)
+            error = prediction - fold.y_validation_torch.flatten()
+            eps = 1e-4 * _fold_scale(fold) if epsilons is None else epsilons[i]
             radius = (error.square() + eps**2).sqrt()
             row = torch.stack((error.abs().mean(), radius.mean() - eps))
             if gradient:
-                g = (sd / error.numel()) * error / radius
+                g = (slope / error.numel()) * error / radius
                 # Reuse the primal factor for the adjoint, independent of parameter count.
                 v = torch.cholesky_solve((val.T @ g)[:, None], factor).flatten()
             del factor, val
@@ -147,8 +169,11 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock):
     history = dict(params=[], mean_test_score=[], std_test_score=[])
     best = SimpleNamespace(stage_name="G1", best_score_=-np.inf, cv_results_=history)
 
+    scales = np.array([_fold_scale(fold) for fold in cache.folds])
+    epsilons = 1e-4 * scales
+
     def trial(x, branch, rung):
-        errors, loss, grad = evaluate(cache, x, gradient=rung > 0)
+        errors, loss, grad = evaluate(cache, x, gradient=rung > 0, epsilons=epsilons)
         params = dict(alpha=float(np.exp(x[0])), gammas=np.exp(x[1:n+1]).tolist(),
                       kernel_weights=x[n+1:].tolist())
         score = -float(errors.mean())
@@ -167,6 +192,12 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock):
         if scores and perf_counter() >= deadline:
             break
         scores.append(trial(x, i, 0)[0])
+    # Freeze the smoothing scale before refinement so line searches optimize
+    # one fixed objective. Only inner-CV residuals from the Sobol screen enter.
+    if clock.arm == "g1_adaptive":
+        epsilons = np.clip(-.01 * best.best_split_scores_, 1e-12 * scales, 1e-6 * scales)
+    journal.append(dict(event="g1_smoothing", arm=clock.arm, fold_training_sd=scales,
+                        screen_fold_mae=-best.best_split_scores_, refinement_epsilon=epsilons))
     selected = _starts(points, scores, np.r_[hi-lo, np.ones(n)])
     branches = [(scores[i], i, points[i]) for i in selected]
     reserve = iter(i for i in np.argsort(scores) if i not in selected)

@@ -155,6 +155,8 @@ def to_flat(model: RunConfig) -> dict[str, Any]:
     """Compatibility view for existing Python clients; returns a fresh dictionary."""
     if model.execution.distance_cache.storage != "device":
         raise ValueError("Non-default distance-cache storage requires structured configuration.")
+    if model.target.readout is not None or model.target.yeojohnson_bounds is not None:
+        raise ValueError("Target readout and explicit bounds require structured configuration; legacy fields cannot represent it")
     if model.reporting.kernel_alignment != KernelAlignmentConfig():
         raise ValueError("kernel_alignment requires structured configuration; legacy fields cannot represent it")
     if any(d.spatial_dct is not None for d in model.descriptors):

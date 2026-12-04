@@ -61,6 +61,7 @@ class TorchDistanceCache:
     kernel_products: tuple = ()
     linear_baseline: str | None = None
     task_coupling: float = 0.0
+    target_readout: object = None
 
     @property
     def n_components(self) -> int:
@@ -101,6 +102,7 @@ def distance_cache_to_pytorch(
         names=list(cache.names),
         kernel_products=cache.kernel_products,
         linear_baseline=cache.linear_baseline,
+        target_readout=cache.target_readout,
         task_coupling=cache.task_coupling,
         kernel_types=list(cache.kernel_types),
         normalizations=list(cache.normalizations),
@@ -685,6 +687,14 @@ def _inverse_transform_tensor_pytorch(transformer, values):
         return values
 
     class_name = transformer.__class__.__name__
+    if class_name == "ReadoutInverse":
+        out = _inverse_transform_tensor_pytorch(transformer.transformer, values)
+        if out is None:
+            return None
+        torch = require_torch()
+        scale = torch.as_tensor(transformer.scale, dtype=values.dtype, device=values.device)
+        baseline = torch.as_tensor(transformer.baseline, dtype=values.dtype, device=values.device)
+        return out * scale + baseline
     if class_name == "Pipeline":
         out = values
         for _, step in reversed(transformer.steps):

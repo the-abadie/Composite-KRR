@@ -94,6 +94,7 @@ class DistanceCache:
     kernel_products: tuple = ()
     linear_baseline: str | None = None
     task_coupling: float = 0.0
+    target_readout: object = None
 
     @property
     def n_components(self) -> int:
@@ -184,6 +185,7 @@ def build_distance_cache(
     storage: str = "device",
     kernel_products=None,
     linear_baseline=None,
+    target_readout=None,
 ) -> DistanceCache:
     kernel_products = resolve_kernel_products(kernel_products, len(names))
     dtype = np.dtype(dtype)
@@ -194,6 +196,8 @@ def build_distance_cache(
     if linear_baseline is not None and linear_baseline not in names:
         raise ValueError("linear_baseline must name a descriptor block")
     baseline_block = None if linear_baseline is None else X_blocks[names.index(linear_baseline)]
+    if target_readout is not None and linear_baseline is not None:
+        raise ValueError("Use target_readout or linear_baseline, not both")
     y = as_target_array(y, dtype=dtype)
     if not 0 < memory_fraction <= 1:
         raise ValueError("memory_fraction must be in (0, 1].")
@@ -257,6 +261,9 @@ def build_distance_cache(
             target_transformer=target_transformer,
             dtype=dtype,
             baseline_block=baseline_block,
+            target_readout=target_readout,
+            readout_X=X,
+            readout_names=names,
         )
         for fold_id, (train_idx, validation_idx) in enumerate(
             fold_indices,
@@ -383,6 +390,7 @@ def build_distance_cache(
         n_jobs=cache_n_jobs,
         kernel_products=kernel_products,
         linear_baseline=linear_baseline,
+        target_readout=target_readout,
     )
     logger.info(
         "Precomputed %s fold distance cache using %.2f MiB.",
@@ -401,16 +409,30 @@ def build_fold_distance_metadata(
     target_transformer,
     dtype: np.dtype,
     baseline_block=None,
+    target_readout=None,
+    readout_X=None,
+    readout_names=None,
 ) -> _FoldDistanceMetadata:
+    readout = None
+    training_target = y[train_idx]
+    if target_readout is not None:
+        from target_readout import FittedReadout
+        readout = FittedReadout.fit(readout_X[train_idx], training_target, readout_names, target_readout)
+        training_target = readout.transform(readout_X[train_idx], training_target)
     target_transformer_fold, y_train_transformed = fit_target_transformer(
         target_transformer,
-        y[train_idx],
+        training_target,
     )
     baseline_validation = None
     if baseline_block is not None:
         fitted = fit_linear_baseline(baseline_block[train_idx], y_train_transformed)
         y_train_transformed = y_train_transformed - predict_linear_baseline(baseline_block[train_idx], fitted)
         baseline_validation = np.asarray(predict_linear_baseline(baseline_block[validation_idx], fitted), dtype=dtype)
+    if readout is not None:
+        from target_readout import ReadoutInverse
+        scale, reference = readout.context(readout_X[validation_idx])
+        target_transformer_fold = ReadoutInverse(target_transformer_fold, scale, reference, readout.record(),
+                                                 np.std(y[train_idx], axis=0).reshape(-1))
 
     return _FoldDistanceMetadata(
         fold_id=fold_id,

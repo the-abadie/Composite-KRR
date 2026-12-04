@@ -82,6 +82,8 @@ def resolve_candidate_params(
         candidate.set_params(**params)
 
     regressor = extract_regressor(candidate)
+    if getattr(candidate, "readout", None) != getattr(cache, "target_readout", None):
+        raise ValueError("Candidate target readout must match the distance cache.")
     if getattr(regressor, "linear_baseline", None) != getattr(cache, "linear_baseline", None):
         raise ValueError("Candidate linear_baseline must match the distance cache.")
     if getattr(regressor, "task_coupling", 0.) != cache.task_coupling:

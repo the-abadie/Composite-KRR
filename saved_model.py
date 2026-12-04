@@ -18,6 +18,8 @@ class SavedExactModel:
                  weights, alpha, *, backend="numpy", device="cpu", kernel_types=None):
         if spec.model.backend != "exact" or spec.model.linear_baseline is not None:
             raise ValueError("Saved inference requires exact KRR without a linear baseline")
+        if spec.target.readout is not None:
+            raise ValueError("Saved inference for extensive target readouts requires their fitted reference state and is not supported yet")
         if any(d.pca_components is not None for d in spec.descriptors):
             raise ValueError("Saved inference requires descriptors without PCA")
         if backend not in {"numpy", "pytorch"}:

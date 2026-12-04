@@ -135,6 +135,13 @@ def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
     if phase_profile is not None:
         report["phase_profile"] = phase_profile
     report["search_config"] = spec.search.model_dump(mode="json")
+    readout = getattr(getattr(search_result, "best_estimator_", None), "readout_", None)
+    if readout is not None:
+        report["target_readout"] = readout.record()
+        write_immutable(output/"target_readout.json", json.dumps(readout.record(), indent=2, allow_nan=False)+"\n")
+        report["artifacts"]["target_readout.json"] = file_record(output/"target_readout.json")
+        if spec.execution.distance_cache.enabled:
+            report["artifacts"]["target_readout_cv.json"] = file_record(output/"target_readout_cv.json")
     transformer = getattr(getattr(search_result, "best_estimator_", None), "transformer_", None)
     if transformer is not None:
         report["target_transform"] = {

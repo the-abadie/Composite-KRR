@@ -690,6 +690,11 @@ def staged_random_search_cv(
                     pytorch_devices=pytorch_devices,
                     dtype=distance_dtype,
                 )
+            if getattr(estimator, "readout", None) is not None and search_output_dir is not None:
+                if distance_cache is None:
+                    raise ValueError("Extensive readout evidence requires the exact distance cache")
+                from target_readout import save_cv_readouts
+                save_cv_readouts(distance_cache, search_output_dir)
             time_cache_end: float = stage_clock()
             cache_timing_label = (
                 (
@@ -735,7 +740,7 @@ def staged_random_search_cv(
             scoring_distance_cache, getattr(regressor, "task_coupling", 0.))
         if search_clock is not None:
             search_clock.start(scoring_distance_cache)
-            if search_clock.arm == "g1":
+            if search_clock.arm != "control":
                 from g1 import optimize
                 start = stage_clock()
                 stage = optimize(scoring_distance_cache, alpha_bounds, gamma_prior_bounds,
@@ -1562,6 +1567,7 @@ def _maybe_build_distance_cache(
             cv,
             names=names,
             linear_baseline=getattr(regressor, "linear_baseline", None),
+            target_readout=getattr(estimator, "readout", None),
             kernel_products=getattr(regressor, "kernel_products", None),
             kernel_types=kernel_types,
             normalizations=normalizations,
