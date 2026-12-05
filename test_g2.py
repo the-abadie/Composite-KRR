@@ -46,13 +46,26 @@ class G2Tests(unittest.TestCase):
                     np.testing.assert_allclose(diff/2e-5, gradient @ step/1e-5, rtol=2e-5, atol=1e-8)
 
     def test_family_sweep_and_refit(self):
+        self.check_sweep("g2")
+
+    def test_delayed_competition_and_refit(self):
+        self.check_sweep("g25", contest_case=True)
+
+    def test_delayed_keeps_unbeaten_default(self):
+        self.check_sweep("g25")
+
+    def check_sweep(self, arm, contest_case=False):
         from unittest.mock import patch
         case = fixtures.SearchEvidenceTests()
         case.setUp()
         estimator = case.estimator().set_params(regressor__kernel_products=[])
+        initial = ["laplacian", "laplacian"] if contest_case else ["rbf", "laplacian"]
+        estimator.set_params(regressor__kernel_types=initial)
+        if contest_case:
+            case.y = case.features[:, 0]
         opts = case.options() | dict(cached_scoring_backend="pytorch", pytorch_device="cpu",
                                      distance_cache_storage="device_packed", refit=True)
-        clock = SimpleNamespace(arm="g2", budget=1., start=lambda cache: None, finish=lambda journal: None)
+        clock = SimpleNamespace(arm=arm, budget=2., start=lambda cache: None, finish=lambda journal: None)
         # Deterministic time units, independent of machine speed and Torch initialization.
         from itertools import count
         ticks = count()
@@ -67,11 +80,32 @@ class G2Tests(unittest.TestCase):
         self.assertEqual(sum(r["rung"]==0 for r in trials), 96)
         chosen = next(r for r in events if r["event"]=="kernel_family_selected")
         self.assertEqual(chosen["completed_blocks"], 2)
-        for i, start in enumerate(["rbf", "laplacian"]):
+        for i, start in enumerate(initial):
             families = {r["params"]["kernel_types"][i] for r in flips
                         if r["family_block"] == estimator.regressor.names[i]}
             self.assertEqual(families, set(FAMILIES)-{start})
-        for row in flips + [next(r for r in trials if r["rung"]>0)]:
+        checks = flips + [next(r for r in trials if r["rung"]>0)]
+        if arm == "g25":
+            before = trials[:trials.index(flips[0])]
+            self.assertEqual({r["rung"] for r in before}, {0, 1, 2})
+            anchor = max(before, key=lambda r: r["mean_score"])
+            for r in flips:
+                np.testing.assert_allclose(r["params"]["kernel_weights"], anchor["params"]["kernel_weights"])
+                self.assertAlmostEqual(r["params"]["alpha"], anchor["params"]["alpha"])
+            final = next(r for r in trials if r["rung"] == 4)
+            if not contest_case:
+                self.assertFalse(any(r["rung"] == 3 for r in trials))
+                self.assertEqual(final["params"]["kernel_types"], initial)
+            else:
+                contest = next(r for r in events if r["event"] == "family_competition")
+                sides = {tuple(r["params"]["kernel_types"]): r for r in trials if r["rung"] == 3}
+                self.assertEqual(set(sides), {tuple(initial), tuple(chosen["kernel_types"])})
+                self.assertEqual(len(sides), 2)
+                checks.extend(sides.values())
+                self.assertEqual(final["params"]["kernel_types"], contest["kernel_types"])
+                self.assertAlmostEqual(-final["mean_score"], min(contest["default_mae"], contest["alternate_mae"]))
+            checks.append(final)
+        for row in checks:
             oracle = clone(estimator).set_params(**{"regressor__"+k:v for k,v in row["params"].items()})
             scores = cross_val_score(oracle, case.X, case.y, scoring=opts["scoring"], cv=case.cv)
             np.testing.assert_allclose(scores, row["split_scores"], atol=1e-8)

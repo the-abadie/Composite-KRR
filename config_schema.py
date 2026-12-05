@@ -219,7 +219,7 @@ class FamilySchedule(ConfigModel):
 
 
 class SearchConfig(ConfigModel):
-    paired_optimizer: Literal["control", "g1", "g1_adaptive", "g2"] | None = Field(default=None, exclude_if=lambda v: v is None,
+    paired_optimizer: Literal["control", "g1", "g1_adaptive", "g2", "g25"] | None = Field(default=None, exclude_if=lambda v: v is None,
         description="Time the usual search or run gradient refinement against a sibling control on the same device.")
     seed: Seed | None = Field(default=None, description="Optimizer seed; null inherits the run/split seed.")
     history_batch_size: PositiveInt = Field(default=32, description="Maximum cached candidates per durable history checkpoint; rounded up to the GPU candidate batch size.")

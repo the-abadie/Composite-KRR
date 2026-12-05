@@ -17,7 +17,7 @@ from postprocess import attach_random_search_history
 from pytorch_backend import composite_kernel_from_distances_pytorch, _inverse_transform_tensor_pytorch
 from target_readout import ReadoutInverse
 from kernels import radial_torch
-from kernel_family import search_block
+from kernel_family import restore_block, search_block
 from composite_krr.bandwidth import _gamma_centers_from_distance_cache
 
 
@@ -33,7 +33,7 @@ class SearchClock:
                              visible_devices=os.getenv("CUDA_VISIBLE_DEVICES"))
         output = Path(spec.output.directory)
         if output.parent.name != self.arm:
-            raise ValueError("Expected output .../{control,g1,g1_adaptive,g2}/<replicate> for paired search.")
+            raise ValueError("Expected output .../{control,g1,g1_adaptive,g2,g25}/<replicate> for paired search.")
         self.budget = None
         if self.arm != "control":
             path = output.parent.parent / "control" / output.name / "search_summary.json"
@@ -187,7 +187,9 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     weights = -np.log(np.maximum(sobol[:, n+1:], 1e-15))
     weights[::4] = 1.
     points = np.column_stack((lo + (hi-lo)*sobol[:, :n+1], weights / weights.sum(1)[:, None]))
-    name = "G2" if clock.arm == "g2" else "G1"
+    delayed = clock.arm == "g25"
+    name = {"g2": "G2", "g25": "G2.5"}.get(clock.arm, "G1")
+    screen_end = clock.started + .15 * clock.budget if delayed else deadline
     stage = journal.stage(name, requested_trials=None, bounds=dict(log_and_simplex=bounds,
                           sobol_gamma_prior=prior, seconds=clock.budget))
     history = dict(params=[], mean_test_score=[], std_test_score=[])
@@ -201,7 +203,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         errors, loss, grad = evaluate(current, x, gradient=rung > 0, epsilons=epsilons)
         params = dict(alpha=float(np.exp(x[0])), gammas=np.exp(x[1:n+1]).tolist(),
                       kernel_weights=x[n+1:].tolist())
-        if name == "G2":
+        if name != "G1":
             params["kernel_types"] = list(current.kernel_types)
         score = -float(errors.mean())
         stage.trial(params, -errors, branch=int(branch), rung=rung, smooth_loss=loss,
@@ -217,7 +219,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
 
     scores = []
     for i, x in enumerate(points):
-        if scores and perf_counter() >= deadline:
+        if scores and perf_counter() >= screen_end:
             break
         scores.append(trial(x, i, 0)[0])
     # Freeze the smoothing scale before refinement so line searches optimize
@@ -227,11 +229,82 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     journal.append(dict(event="g1_smoothing", arm=clock.arm, fold_training_sd=scales,
                         screen_fold_mae=-best.best_split_scores_, refinement_epsilon=epsilons))
     selected = _starts(points, scores, np.r_[hi-lo, np.ones(n)])
-    if name == "G2" and perf_counter() < deadline:
-        # Greedy early sweep at the best screen point. The same selected
-        # families apply to all starts, so no per-branch distance banks survive.
+
+    def starts():
+        return [(scores[i], i, points[i]) for i in selected]
+
+    jac = np.r_[np.zeros(n+1), np.ones(n)]
+    constraint = dict(type="eq", fun=lambda x: x[n+1:].sum()-1, jac=lambda x: jac)
+    scale = max(min(scores), 1e-15)
+
+    def refine(start, cutoff, rung, restart=False):
+        error, branch, point = start
+        incumbent = (error, branch, point)
+
+        def objective(x):
+            nonlocal incumbent
+            if perf_counter() >= cutoff:
+                raise _Deadline
+            # SLSQP may leave the equality plane by roundoff during line search.
+            x = x.copy()
+            w = x[n+1:]
+            w[w < 1e-14] = 0
+            total = w.sum()
+            if total == 0:
+                return 1e20, -jac
+            w /= total
+            mae, loss, grad = trial(x, branch, rung)
+            if mae < incumbent[0]:
+                incumbent = (mae, branch, x)
+            dw = grad[n+1:]
+            dw[:] = (dw - dw @ w) / total
+            return loss/scale, grad/scale
+
+        while perf_counter() < cutoff:
+            try:
+                result = minimize(objective, point, jac=True, method="SLSQP", bounds=bounds,
+                                  constraints=constraint, options={"ftol": 1e-10, "maxiter": 200})
+            except _Deadline:
+                break
+            journal.append(dict(event="g1_stop", rung=rung, branch=int(branch),
+                                status=int(result.status), iterations=int(result.nit)))
+            if not restart:
+                break
+            branch = next(reserve, None)
+            if branch is None:
+                break
+            point = points[branch]
+        return incumbent
+
+    def halve(branches, shares, end_time):
+        for rung, share in enumerate(shares, 1):
+            now = perf_counter()
+            end = now + (end_time-now)*share/sum(shares[rung-1:])
+            survivors = []
+            for j, branch in enumerate(branches):
+                now = perf_counter()
+                cutoff = now + (end-now)/(len(branches)-j)
+                survivors.append(refine(branch, cutoff, rung, restart=rung == 4))
+            branches = sorted(survivors, key=lambda b: b[0])[:max(1, len(survivors)//2)]
+        return branches
+
+    def incumbent_point():
+        params = best.best_params_
+        return np.r_[np.log(params[prefix+"alpha"]), np.log(params[prefix+"gammas"]),
+                     params[prefix+"kernel_weights"]]
+
+    if delayed:
+        # Spend any unused screening time on the default families.
+        original = tuple(cache.kernel_types)
+        branches = halve(starts(), [64, 48], clock.started + .50 * clock.budget)
+        default = (-best.best_score_, branches[0][1], incumbent_point())
+        journal.append(dict(event="default_refined", score=best.best_score_, kernel_types=original))
+    sweep_end = clock.started + .65 * clock.budget if delayed else deadline
+    if name != "G1" and perf_counter() < sweep_end:
+        # G2 screens at the best Sobol point. G2.5 uses the refined default.
         options = ("rbf", "laplacian", "matern32", "matern52", "rational_quadratic")
-        lead = selected[0]
+        lead = default[1] if delayed else selected[0]
+        anchor = default[2] if delayed else points[lead]
         params = best.best_params_.copy()
         score = best.best_score_
         centers = _gamma_centers_from_distance_cache(cache, legal)
@@ -239,10 +312,10 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         def fit_family(block, candidate_cache, candidates):
             winner = SimpleNamespace(best_score_=-np.inf)
             for candidate in candidates:
-                if perf_counter() >= deadline:
+                if perf_counter() >= sweep_end:
                     raise _Deadline
                 values = {k: v[0] for k, v in candidate.items()}
-                x = points[lead].copy()
+                x = anchor.copy()
                 x[1:n+1] = np.log(values[prefix + "gammas"])
                 mae, _, _ = trial(x, lead, -1, alternate=candidate_cache, block=block)
                 if -mae > winner.best_score_:
@@ -251,8 +324,9 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
 
         completed = 0
         try:
-            for i in range(n):
-                if perf_counter() >= deadline:
+            order = np.argsort(-anchor[n+1:], kind="stable") if delayed else range(n)
+            for i in order:
+                if perf_counter() >= sweep_end:
                     raise _Deadline
                 cache, params, score, _ = search_block(
                     cache, i, params, score, legal[i], centers[i], options, prefix=prefix,
@@ -261,9 +335,13 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         except _Deadline:
             # A candidate from an interrupted block can still win the final refit.
             pass
-        journal.append(dict(event="kernel_family_selected", kernel_types=cache.kernel_types,
+        # A partially evaluated block can still improve the global incumbent.
+        if delayed:
+            score = best.best_score_
+        chosen = best.best_params_[prefix+"kernel_types"] if delayed else cache.kernel_types
+        journal.append(dict(event="kernel_family_selected", kernel_types=chosen,
                             completed_blocks=completed, score=score))
-        if perf_counter() < deadline:
+        if not delayed and perf_counter() < deadline:
             # Transfer bandwidths by the distance median. Only the winning
             # screen point already has a valid score under the new assignment.
             new_centers = _gamma_centers_from_distance_cache(cache, legal)
@@ -273,57 +351,39 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
             for i in selected[1:]:
                 scores[i] = np.inf
             scores[lead] = -score
-    branches = [(scores[i], i, points[i]) for i in selected]
     reserve = iter(i for i in np.argsort(scores) if i not in selected)
-    jac = np.r_[np.zeros(n+1), np.ones(n)]
-    constraint = dict(type="eq", fun=lambda x: x[n+1:].sum()-1, jac=lambda x: jac)
-    # Allocate refinement time in proportion to 8x8, 4x12, 2x20, 1x30 steps.
-    shares = [64, 48, 40, 30]
-    scale = max(min(scores), 1e-15)
-    for rung, share in enumerate(shares, 1):
-        now = perf_counter()
-        end = now + (deadline-now)*share/sum(shares[rung-1:])
-        survivors = []
-        for j, (error, branch, point) in enumerate(branches):
+    if delayed:
+        def switch(types):
+            # Keep one GPU cache. Rebuild only blocks that cross metrics.
+            nonlocal cache
+            for i, family in enumerate(types):
+                if perf_counter() >= deadline:
+                    return False
+                if cache.kernel_types[i] != family:
+                    cache = restore_block(cache, i, family, build_alternate)
+            return True
+
+        alternative = tuple(best.best_params_[prefix+"kernel_types"])
+        winner, types = default, original
+        if alternative != original:
+            challenger = (-best.best_score_, default[1], incumbent_point())
+            # Give each side a quarter of the remaining time, including switches.
             now = perf_counter()
-            cutoff = now + (end-now)/(len(branches)-j)
-            incumbent = (error, branch, point)
-
-            def objective(x):
-                nonlocal incumbent
-                if perf_counter() >= cutoff:
-                    raise _Deadline
-                # SLSQP may leave the equality plane by roundoff during line search.
-                x = x.copy()
-                w = x[n+1:]
-                w[w < 1e-14] = 0
-                total = w.sum()
-                if total == 0:
-                    return 1e20, -jac
-                w /= total
-                mae, loss, grad = trial(x, branch, rung)
-                if mae < incumbent[0]:
-                    incumbent = (mae, branch, x)
-                dw = grad[n+1:]
-                dw[:] = (dw - dw @ w) / total
-                return loss/scale, grad/scale
-
-            while perf_counter() < cutoff:
-                try:
-                    result = minimize(objective, point, jac=True, method="SLSQP", bounds=bounds,
-                                      constraints=constraint, options={"ftol": 1e-10, "maxiter": 200})
-                except _Deadline:
-                    break
-                journal.append(dict(event="g1_stop", rung=rung, branch=int(branch),
-                                    status=int(result.status), iterations=int(result.nit)))
-                if rung != 4:
-                    break
-                branch = next(reserve, None)
-                if branch is None:
-                    break
-                point = points[branch]
-            survivors.append(incumbent)
-        branches = sorted(survivors, key=lambda b: b[0])[:max(1, len(survivors)//2)]
+            quarter = max(0., deadline-now)/4
+            if switch(alternative):
+                challenger = refine(challenger, now+quarter, 3)
+            default_end = min(now+2*quarter, perf_counter()+quarter)
+            if switch(original):
+                default = refine(default, default_end, 3)
+            winner, types = ((challenger, alternative) if challenger[0] < default[0]
+                             else (default, original))
+            journal.append(dict(event="family_competition", default_mae=default[0],
+                                alternate_mae=challenger[0], kernel_types=types))
+        if switch(types):
+            refine(winner, deadline, 4, restart=True)
+    else:
+        scale = max(min(scores), 1e-15)
+        halve(starts(), [64, 48, 40, 30], deadline)
     stage.finish(stop_reason="time_budget" if perf_counter() >= deadline else "starts_exhausted")
     attach_random_search_history(best, scoring="neg_mean_absolute_error")
     return best

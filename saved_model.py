@@ -48,7 +48,7 @@ class SavedExactModel:
         # runner.py always uses normalize_kernel_weights=True.
         weights = weights / weights.sum()
         if kernel_types is None:
-            if spec.search.kernel_family_cv or spec.search.paired_optimizer == "g2":
+            if spec.search.kernel_family_cv or spec.search.paired_optimizer in ("g2", "g25"):
                 raise ValueError("Pass the fitted regressor__kernel_types from run_metrics.json for kernel-family CV.")
             kernel_types = [d.kernel for d in spec.descriptors]
         components = [KernelComponent(name, float(g), float(w), family)

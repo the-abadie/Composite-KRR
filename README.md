@@ -295,7 +295,7 @@ the kernels on the compute device, including CUDA and batched packed CV.
 Matérn uses a temporary polynomial buffer of at most 64 MiB for contiguous
 float64 batches during inference and CV. Alignment reporting runs on CPU.
 
-**Paired G1 and G2 searches.** Set `search.paired_optimizer` to `"control"` and then
+**Paired G1, G2 and G2.5 searches.** Set `search.paired_optimizer` to `"control"` and then
 `"g1"` in otherwise identical structured runs with sibling outputs such as
 `task/control/seed_1` and `task/g1/seed_1`. Omit the field for ordinary runs.
 Run both on the same device in one allocation. G1 checks the resolved protocol
@@ -341,6 +341,19 @@ refinement. All three continuous parameter groups remain free. Trials with
 `rung = -1` identify family comparisons and `family_block` names the block.
 Any evaluated candidate can win, including one evaluated before the sweep
 ends. Refit and saved inference use the winning `regressor__kernel_types`.
+
+Use `"g25"` and a sibling `task/g25/seed_1` output for G2.5. It screens
+up to 96 Sobol candidates through 15% of the control time, then refines
+the default families with two G1 rounds through 50%. The family sweep
+starts at the best refined point, visits blocks by decreasing weight and
+stops at 65%. A partial block can supply the challenger. If families change,
+the challenger and default each get up to a quarter of the remaining time
+in rung 3. The lower inner-CV MAE wins the remaining time in rung 4.
+If no switch helps, the default receives all remaining time. The search
+retains the best exact CV result from every phase. Switching rebuilds only
+blocks whose distance metric changed, within the same clock. The journal
+records `default_refined`, `kernel_family_selected` and, when applicable,
+`family_competition`. Phase boundaries can overrun by an in-flight operation.
 
 For all arms, use standard scaling without a readout, or an extensive
 readout with `target.normalization = "yeojohnson_bounded_standard"` and
