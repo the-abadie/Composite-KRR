@@ -113,24 +113,34 @@ def _contract(distances, left, right, gamma, weights, families, *, weights_only=
 
 def _fold_scale(fold):
     transformer = fold.target_transformer
-    sd = transformer.training_sd if isinstance(transformer, ReadoutInverse) else transformer.scale_
+    if isinstance(transformer, ReadoutInverse):
+        sd = transformer.training_sd
+    elif hasattr(transformer, "training_sd_"):
+        sd = transformer.training_sd_
+    else:
+        sd = transformer.scale_
     return float(sd[0]) or 1.
 
 
 def _inverse_and_slope(transformer, values):
-    """Recover total energy and dE/dz from standardized per-atom residual z."""
-    if not isinstance(transformer, ReadoutInverse):
-        sd = float(transformer.scale_[0])
-        return values * sd + float(transformer.mean_[0]), sd
-    torch = require_torch()
-    power = transformer.transformer
-    residual = _inverse_transform_tensor_pytorch(power, values[:, None]).flatten()
-    n = torch.as_tensor(transformer.scale, device=values.device, dtype=values.dtype).flatten()
-    reference = torch.as_tensor(transformer.baseline, device=values.device, dtype=values.dtype).flatten()
-    # Reciprocal derivative of the forward Yeo–Johnson map, including λ=0 and 2.
-    exponent = (1. - float(power.lambdas_[0])) * residual.sign()
-    slope = (1. + residual.abs()).pow(exponent) * float(power._scaler.scale_[0]) * n
-    return residual * n + reference, slope
+    """Return original-unit predictions and their derivatives w.r.t. model outputs."""
+    if isinstance(transformer, ReadoutInverse):
+        residual, slope = _inverse_and_slope(transformer.transformer, values)
+        n = values.new_tensor(transformer.scale).flatten()
+        reference = values.new_tensor(transformer.baseline).flatten()
+        return residual * n + reference, slope * n
+    if hasattr(transformer, "named_steps") and "log" in transformer.named_steps:
+        scaler = transformer.named_steps["scaler"]
+        log_y, sd = _inverse_and_slope(scaler, values)
+        y = log_y.exp()
+        return y, y * sd
+    if hasattr(transformer, "lambdas_"):
+        y = _inverse_transform_tensor_pytorch(transformer, values[:, None]).flatten()
+        # Reciprocal derivative of the forward Yeo–Johnson map, including λ=0 and 2.
+        exponent = (1. - float(transformer.lambdas_[0])) * y.sign()
+        return y, (1. + y.abs()).pow(exponent) * float(transformer._scaler.scale_[0])
+    sd = float(transformer.scale_[0])
+    return values * sd + float(transformer.mean_[0]), sd
 
 
 def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None):

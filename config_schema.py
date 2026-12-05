@@ -370,11 +370,12 @@ class RunConfig(ConfigModel):
                     or self.search.kernel_family_cv or self.reporting.kernel_contributions
                     or self.search.scoring != "neg_mean_absolute_error" or self.search.target_space != "original"
                     or not isinstance(self.target.name, str)
-                    or not (self.target.normalization == "standard" and self.target.readout is None
+                    or not (self.target.normalization == "standard"
+                            or self.target.normalization == "log_standard" and self.target.readout is None
                             or self.target.normalization == "yeojohnson_bounded_standard"
-                            and self.target.readout is not None and self.target.yeojohnson_bounds == [0., 2.])
+                            and self.target.yeojohnson_bounds == [0., 2.])
                     or self.seed is None or any(d.kernel not in ("rbf", "laplacian") for d in self.descriptors)):
-                raise ValueError("Paired search requires seeded single-target original MAE (standard or bounded Yeo–Johnson readout), "
+                raise ValueError("Paired search requires seeded single-target original MAE (standard, log-standard without readout, or bounded Yeo–Johnson), "
                                  "device-cached float64 Torch exact additive KRR starting from RBF/Laplacian.")
         schedule = self.search.family_schedule
         if schedule and (not self.search.kernel_family_cv or self.kernel_products):

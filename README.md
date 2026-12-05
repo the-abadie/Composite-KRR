@@ -307,6 +307,12 @@ warmup, cache construction, bandwidth prior, refit and held-out evaluation.
 The last evaluation may finish past the deadline. Check actual seconds for
 both arms and the stop reason when comparing runs.
 
+Paired searches accept `standard` and `yeojohnson_bounded_standard` (explicit
+`yeojohnson_bounds: [0.0, 2.0]`) with or without a target readout. For strictly
+positive targets without a readout, `log_standard` is also supported. Each
+fold fits its own transform. The Torch adjoint differentiates the inverse
+transform and any per-atom scaling before scoring in original units.
+
 G1 uses the control's legal bounds and bandwidth prior. The random and
 Bayesian trial settings describe the control only. G1 screens 96 scrambled
 Sobol points (one quarter equally weighted) and chooses eight diverse starts

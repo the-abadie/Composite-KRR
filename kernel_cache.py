@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 from scipy.linalg import cho_factor, cho_solve
 from sklearn.base import BaseEstimator, RegressorMixin, clone
 from sklearn.metrics import get_scorer
+from sklearn.pipeline import Pipeline
 from threadpoolctl import threadpool_limits
 
 from composite_krr.estimator_inputs import (
@@ -31,7 +32,7 @@ from kernels import (
     pairwise_self_lp_distance,
     pairwise_self_lp_distance_pytorch,
 )
-from preprocess import make_data_preprocessor
+from preprocess import BoundedYeoJohnsonTransformer, make_data_preprocessor
 from target_utils import (
     align_targets_for_scoring,
     as_target_array,
@@ -423,6 +424,9 @@ def build_fold_distance_metadata(
         target_transformer,
         training_target,
     )
+    # Paired smoothing is in original units, even for nonlinear target transforms.
+    if target_readout is None and isinstance(target_transformer_fold, (Pipeline, BoundedYeoJohnsonTransformer)):
+        target_transformer_fold.training_sd_ = np.std(training_target, axis=0).reshape(-1)
     baseline_validation = None
     if baseline_block is not None:
         fitted = fit_linear_baseline(baseline_block[train_idx], y_train_transformed)

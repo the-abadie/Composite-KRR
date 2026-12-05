@@ -93,7 +93,16 @@ class G1Tests(unittest.TestCase):
                 self.assertAlmostEqual(sum(w), 1.)
                 self.assertGreaterEqual(min(w), 0.)
 
-    def test_readout_adjoint_and_original_energy(self):
+    def test_target_adjoints_in_original_units(self):
+        for norm, readout in [("standard", True), ("log_standard", False),
+                              ("yeojohnson_bounded_standard", False),
+                              ("yeojohnson_bounded_standard", True)]:
+            with self.subTest(norm=norm, readout=readout):
+                self.check_target_adjoint(norm, readout)
+
+    def check_target_adjoint(self, norm, readout):
+        from sklearn.compose import TransformedTargetRegressor
+        from g1 import _fold_scale
         from g1 import evaluate
         from kernel_cache import build_distance_cache
         from preprocess import make_target_preprocessor
@@ -103,12 +112,17 @@ class G1Tests(unittest.TestCase):
         data = TargetReadoutTests()
         data.setUp()
         est = data.estimator()
-        est.transformer = make_target_preprocessor("yeojohnson_bounded_standard")
+        if not readout:
+            data.y = np.exp(data.geometry[:, 0])
+            est = TransformedTargetRegressor(regressor=est.regressor)
+        est.transformer = make_target_preprocessor(norm)
         raw = build_distance_cache(data.X, data.y, data.cv, names=est.regressor.names,
             kernel_types=est.regressor.kernel_types, normalizations=est.regressor.normalizations,
-            target_transformer=est.transformer, target_readout=est.readout, n_jobs=1)
+            target_transformer=est.transformer, target_readout=getattr(est, "readout", None), n_jobs=1)
         cache = distance_cache_to_pytorch(raw, device="cpu", dtype="float64")
         p = np.r_[np.log([.03, .2, .3]), .4, .6]
+        for fold, (train, _) in zip(cache.folds, data.cv.split(data.X)):
+            self.assertAlmostEqual(_fold_scale(fold), np.std(data.y[train]))
         eps = [1e-4, 2e-4, 3e-4]
         errors, _, gradient = evaluate(cache, p, epsilons=eps)
         expected = -cross_val_score(est, data.X, data.y, cv=data.cv, scoring="neg_mean_absolute_error")
