@@ -28,6 +28,16 @@ def project(x, bounds):
     return np.r_[np.clip(x[:k], *bounds.T), simplex(x[k:])]
 
 
+def alternate_start(x, bounds, seed):
+    """Move log scales inward at bounds and give newly screened terms positive mass."""
+    rng = np.random.default_rng(seed)
+    k = len(bounds)
+    step = rng.normal(size=k)
+    lo, hi = bounds.T
+    step = np.where((x[:k]+step < lo) | (x[:k]+step > hi), -step, step)
+    return np.r_[np.clip(x[:k]+step, lo, hi), .9*x[k:]+.1/(len(x)-k)]
+
+
 def diagonal_simplex(w, steps):
     """Project under Adam's diagonal metric, giving w_i - lambda * step_i."""
     order = np.argsort(-(w / steps))
@@ -247,27 +257,54 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
 
     extras, gains = {}, []
     reason = 'cycle_limit'
+    screened = None
+    restarted = False
+    seen = {}
     for cycle in range(1, budget.cycles+2):
         before = -search.best.best_score_
         scale = max(before, 1e-15)
-        diag = {}
-        mix, blocks, x = expand(cache, extras, search.best.best_params_, prefix, legal,
-                                build_alternate, lambda: False, journal, cycle, search.smoothing,
-                                diagnostics=diag)
-        search.screens += 1
-        search.gradients += 1
-        pg = residual(diag['point'], diag['gradient']/scale, search.bounds(diag['blocks']))
-        slope = None if diag['min_slope'] is None else diag['min_slope']/scale
+        # Search.trial replaces the incumbent dict only on strict CV improvement.
+        reuse = budget.alternative_restart and screened is search.best.best_params_
+        if not reuse:
+            screened = search.best.best_params_
+            diag = {}
+            mix, blocks, x = expand(cache, extras, screened, prefix, legal,
+                                    build_alternate, lambda: False, journal, cycle, search.smoothing,
+                                    diagnostics=diag)
+            search.screens += 1
+            search.gradients += 1
+            pg = residual(diag['point'], diag['gradient']/scale, search.bounds(diag['blocks']))
+            slope = None if diag['min_slope'] is None else diag['min_slope']/scale
         passed = converged(pg, slope, gains)
         search.event('g4_check', cycle=cycle, projected_inf=pg, min_relative_slope=slope,
-                     gains=gains, converged=passed, capacity=diag['capacity'], added=diag['added'])
+                     gains=gains, converged=passed, reused_screen=reuse, capacity=diag['capacity'], added=diag['added'])
         if passed:
             reason = 'converged'
             break
         if cycle > budget.cycles:
             break
-        Local(search, mix, blocks, x, search.lead, cycle, budget.cycle_evaluations).run(x)
-        del mix
+        point = x
+        if budget.alternative_restart:
+            layout = (tuple(blocks), tuple(mix.kernel_types))
+            key = (layout, tuple(x))
+            if key in seen:
+                if restarted:
+                    reason = 'duplicate_stall'
+                    search.event('g4_duplicate_stop', cycle=cycle, original_cycle=seen[key])
+                    break
+                point = alternate_start(x, search.bounds(blocks), seed)
+                if (layout, tuple(point)) in seen:
+                    reason = 'duplicate_stall'
+                    search.event('g4_duplicate_stop', cycle=cycle, original_cycle=seen[key])
+                    break
+                restarted = True
+                search.event('g4_restart', cycle=cycle, original_cycle=seen[key],
+                             seed=seed, blocks=blocks, families=mix.kernel_types,
+                             original=x, alternative=point)
+            seen[layout, tuple(point)] = cycle
+        Local(search, mix, blocks, point, search.lead, cycle, budget.cycle_evaluations).run(point)
+        if not budget.alternative_restart or screened is not search.best.best_params_:
+            del mix
         gains.append((before+search.best.best_score_)/scale)
         search.event('g4_cycle_end', cycle=cycle, gain=gains[-1], best_mae=-search.best.best_score_)
     search.event('g4_end', reason=reason, gains=gains)

@@ -412,6 +412,16 @@ searches reuse fold vectors and defer gradient contractions until requested.
 The example allows 1,381 five-fold objective evaluations including the final
 diagnostic screen. No other search trial settings determine this budget.
 
+Set `search.g4_budget.alternative_restart` to `true` for one alternative
+restart per fit. The default is off for historical comparisons. If an
+expansion repeats its ordered blocks, families, log parameters and weights,
+reuse the existing cycle allowance for a seeded perturbation. Perturb log
+alpha and bandwidths by a unit normal step reflected inward at a boundary
+and clipped to bounds, and blend 10% uniform mass into the weights.
+An unchanged incumbent reuses its screen. A further duplicate stops as
+`duplicate_stall` unless convergence already passed. The `g4_restart`
+event records both points. Neither the cycle nor evaluation cap increases.
+
 At the start of each cycle and after the last one, divide the smoothed
 gradient and screened directional derivatives by the incumbent CV MAE
 (floor 1e-15). Check the infinity norm of the feasible unit gradient step in

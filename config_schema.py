@@ -219,6 +219,8 @@ class FamilySchedule(ConfigModel):
 
 
 class G4Budget(ConfigModel):
+    alternative_restart: bool = Field(default=False, exclude_if=lambda v: not v,
+        description="Replace the first repeated expansion start with one seeded perturbation, then stop on repetition.")
     starts: Annotated[StrictInt, Field(ge=2, le=8)] = 3
     initial_evaluations: Annotated[StrictInt, Field(ge=2)] = 160
     cycles: Annotated[StrictInt, Field(ge=2)] = 4

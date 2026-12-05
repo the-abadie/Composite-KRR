@@ -53,6 +53,37 @@ class G4Tests(unittest.TestCase):
         np.testing.assert_allclose(((w-p)/steps)[p>0], ((w-p)/steps)[-1])
         np.testing.assert_allclose(diagonal_simplex(np.array([2., -1.]), np.ones(2)), [1., 0.])
 
+    def test_repeat_uses_one_restart_and_stops_without_false_convergence(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch, Mock
+        import g4
+        bounds = np.array([[-2., 2.]]*3)
+        x = np.array([-2., 2., 0., 1., 0.])
+        def screen(*args, diagnostics, **kwargs):
+            diagnostics.update(point=x, gradient=np.ones(5), blocks=[0, 1],
+                               min_slope=-1., capacity=False, added=1)
+            return SimpleNamespace(kernel_types=['rbf', 'laplacian']), [0, 1], x
+        budget = SimpleNamespace(starts=2, initial_evaluations=3, cycles=4,
+                                 cycle_evaluations=5, alternative_restart=True)
+        for arm in ('g4s', 'g4l', 'g4h', 'g4a'):
+            search = Mock(screens=0, gradients=0, lead=1)
+            search.bounds.return_value = bounds
+            search.trial.return_value = (1., 1.)
+            search.best.best_score_ = -1.
+            with (patch('g4.Search', return_value=search), patch('g4.Local') as local,
+                  patch('g4.expand', side_effect=screen) as expand, patch('g4.attach_random_search_history')):
+                g4.optimize(SimpleNamespace(n_components=2), [1.,2.], [[1.,2.]]*2,
+                            None, 12, '', None, SimpleNamespace(limits=budget, arm=arm))
+            self.assertEqual(expand.call_count, 1)
+            self.assertEqual(local.call_count, 4)  # Two initial starts, expansion, alternative.
+            point = local.return_value.run.call_args.args[0]
+            np.testing.assert_array_equal(point, g4.alternate_start(x, bounds, 12))
+            self.assertTrue(np.all(np.abs(point[:3])<=2))
+            self.assertGreater(point[-1], 0)
+            self.assertAlmostEqual(point[3:].sum(), 1.)
+            self.assertEqual(sum(c.args[0]=='g4_restart' for c in search.event.call_args_list), 1)
+            search.stage.finish.assert_called_once_with(stop_reason='duplicate_stall')
+
     def test_search(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -68,7 +99,7 @@ class G4Tests(unittest.TestCase):
                                  dict(id="z", path=str(root/'z.npy'), kernel="laplacian")],
                     target=dict(path=str(root/'y.npy'), normalization='log_standard'),
                     split=dict(mode="random", n_train=36, n_folds=3),
-                    search=dict(paired_optimizer=arm, g4_budget=dict(starts=2, initial_evaluations=12,
+                    search=dict(paired_optimizer=arm, g4_budget=dict(starts=2, initial_evaluations=12, alternative_restart=True,
                                                                     cycles=2, cycle_evaluations=16)),
                     execution=dict(backend="pytorch", n_jobs=1, torch=dict(device="cpu"),
                                    distance_cache=dict(n_jobs=1, storage="device_packed")),
@@ -83,9 +114,9 @@ class G4Tests(unittest.TestCase):
                 screens.append([r['params'] for r in trials[:96]])
                 self.assertEqual(screens[0], screens[-1])
                 end = next(r for r in events if r['event']=='g4_end')
-                self.assertEqual(end['objective_evaluations'], len(trials)+3)
+                self.assertEqual(end['objective_evaluations'], len(trials)+end['screens'])
                 self.assertLessEqual(end['objective_evaluations'], 155)
-                self.assertEqual(end['gradient_evaluations'], 3+sum(t['event']=='g4_gradient' for t in events))
+                self.assertEqual(end['gradient_evaluations'], end['screens']+sum(t['event']=='g4_gradient' for t in events))
                 for trial in trials:
                     weights = trial['params']['kernel_weights']
                     self.assertAlmostEqual(sum(weights), 1.)
