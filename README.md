@@ -448,6 +448,38 @@ forward terms and bandwidth derivatives once per matrix (training and
 validation per fold). They exclude inactive-family probes and do not
 measure wall-time savings.
 
+#### Optional H20 distance strategies
+
+Set `search.paired_optimizer` to `"g4h20"` and add one strategy to the
+existing budget. Omitting the strategy preserves the historical search.
+
+```json
+{
+  "starts": 3, "initial_evaluations": 160, "cycles": 4, "cycle_evaluations": 200,
+  "metric_strategy": "m3",
+  "wasserstein_channels": {"block1": 1, "block2": 1, "block3": 1, "block4": 2}
+}
+```
+
+* `m1` starts Gaussian terms at Euclidean power 2 and learns each power
+  in [1, 2] during refinement of exp(−γ‖x−y‖₂ᵖ). Laplacian terms keep L1.
+* `m2` screens Gaussian, exponential, Matérn 3/2 and 5/2, and rational
+  quadratic profiles on both Euclidean distance and the square root of L1.
+  The Gaussian on the latter gives the original Laplacian kernel.
+* `m3` adds chord distance on unit-normalized raw vectors (zero stays zero),
+  Mahalanobis on training-fold standardized features with 10% covariance
+  shrinkage toward identity, and square-root Wasserstein-1 on explicitly
+  eligible blocks. M3 requires standard scaling without PCA. List only
+  descriptors with nonnegative, equally spaced bins in `wasserstein_channels`.
+  Each contiguous channel is normalized independently. Distances sum the L1
+  differences of survival functions in bin units. An empty channel places
+  unit mass one bin before the grid. Omit this mapping for M1 and M2.
+
+The screen shares distances across radial profiles, retains at most three
+additional block/metric caches and caps the mixture at 16 terms. The budget
+limits objective evaluations. Screening time varies by strategy. Fitted
+kernel names encode the metric or continuous power for prediction.
+
 Set `search.g4_budget.alternative_restart` to `true` for one alternative
 restart per fit. The default is off for historical comparisons. If an
 expansion repeats its ordered blocks, families, log parameters and weights,

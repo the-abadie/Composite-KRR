@@ -8,6 +8,7 @@ import socket
 from time import perf_counter
 from types import SimpleNamespace
 
+from metric_search import at_point, decode
 import numpy as np
 from scipy.optimize import minimize
 from scipy.stats import qmc
@@ -41,6 +42,9 @@ class SearchClock:
         self.profile_enabled = spec.reporting.search_profile
         if self.arm.startswith("g4"):
             self.limits = spec.search.g4_budget
+            self.wasserstein_channels = {i: self.limits.wasserstein_channels[d.id]
+                                         for i, d in enumerate(spec.descriptors)
+                                         if d.id in self.limits.wasserstein_channels}
         elif self.arm != "control":
             path = output.parent.parent / "control" / output.name / "search_summary.json"
             summary = json.loads(path.read_text())
@@ -91,7 +95,7 @@ def _contract(distances, left, right, gamma, weights, families, *, weights_only=
     """Contract left @ (dK/dtheta) @ right without storing a derivative bank."""
     torch = require_torch()
     layouts = {}
-    dw, dg = [], []
+    dw, dg, dp = [], [], []
     for d, scale, weight, family in zip(distances, gamma, weights, families, strict=True):
         if isinstance(d, PackedDistances):
             if d.panel_size not in layouts:
@@ -111,17 +115,31 @@ def _contract(distances, left, right, gamma, weights, families, *, weights_only=
         if weights_only:
             del term
             continue
+        _, radial, power = decode(family)
         if zero is not None and zero[len(dg)]:
             # dw is still required to let a zero-weight term re-enter.
             dg.append(torch.zeros_like(dw[-1]))
-        elif family in ("rbf", "laplacian"):
+            if power is not None:
+                dp.append(torch.zeros_like(dw[-1]))
+        elif radial == "rbf":
             dg.append(-weight * scale * contraction.dot(term.mul_(data)))
+        elif radial in ("power", "exponential"):
+            # dK/dp = (dK/dlog gamma) log(D)/2, with zero limit at D=0.
+            # Bound scratch space even when a packed fold has millions of pairs.
+            exponent = .5 if power is None else power/2
+            for buf, dist in zip(term.split(2**22), data.split(2**22)):
+                buf.mul_(dist.pow(exponent))
+            dg.append(-weight * scale * contraction.dot(term))
+            if power is not None:
+                for buf, dist in zip(term.split(2**22), data.split(2**22)):
+                    buf.mul_(dist.clamp_min(torch.finfo(dist.dtype).tiny).log_())
+                dp.append(-.5 * weight * scale * contraction.dot(term))
         else:
-            dg.append(weight * contraction.dot(_log_derivative(term, data, scale, family)))
+            dg.append(weight * contraction.dot(_log_derivative(term, data, scale, radial)))
         del term
     if weights_only:
         return torch.stack(dw)
-    return torch.cat((torch.stack(dg), torch.stack(dw)))
+    return torch.stack(dg + dp + dw)
 
 
 def _fold_scale(fold):
@@ -165,11 +183,12 @@ def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None, *, defer_gra
     torch = require_torch()
     with torch.no_grad():
         n = cache.n_components
+        cache = at_point(cache, x)
         params = cache.folds[0].y_train_transformed.new_tensor(x)
-        alpha, gamma, weights = params[0].exp(), params[1:n+1].exp(), params[n+1:]
+        alpha, gamma, weights = params[0].exp(), params[1:n+1].exp(), params[-n:]
         # The optimizer point is already on the host. Never read a CUDA
         # scalar to decide whether to skip a matrix operation.
-        zero = np.asarray(x[n+1:]) == 0
+        zero = np.asarray(x[-n:]) == 0
         active = np.flatnonzero(~zero).tolist()
         if len(active) == n:
             opts = dict(gammas=gamma, weights=weights, kernel_types=cache.kernel_types)

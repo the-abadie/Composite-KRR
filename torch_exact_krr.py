@@ -258,7 +258,7 @@ def _kernel_component_torch(X_left, X_right, *, component: KernelComponent, torc
     spec = distance_spec_for_kernel(component.kernel_type)
     if spec.squared:
         kernel = _squared_euclidean_distance(X_left, X_right, torch=torch)
-    elif spec.kernel_type == "laplacian":
+    elif spec.p == 1:
         kernel = torch.cdist(X_left, X_right, p=1)
     else:
         raise ValueError(

@@ -8,6 +8,7 @@ import threading
 from time import perf_counter
 
 from joblib import Parallel, delayed, effective_n_jobs
+from metric_search import FeatureMap, metric_of
 import numpy as np
 from numpy.typing import NDArray
 from scipy.linalg import cho_factor, cho_solve
@@ -475,6 +476,10 @@ def build_component_fold_distance_cache(
     )
     X_train = preprocessor.fit_transform(X_block[train_idx])
     X_validation = preprocessor.transform(X_block[validation_idx])
+    mapping = FeatureMap(metric_of(spec.kernel_type)).fit(X_train)
+    if mapping.metric not in ("l1", "l2"):
+        X_train = mapping.transform(X_block[train_idx], X_train)
+        X_validation = mapping.transform(X_block[validation_idx], X_validation)
     logger.info("Preprocessing fold=%s component=%s seconds=%.9f", fold_index,
                 component_index, perf_counter() - preprocessing_started)
 

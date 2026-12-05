@@ -1,4 +1,5 @@
 """Inference from saved exact-KRR coefficients, without solving or searching again."""
+from metric_search import apply_maps, fit_maps
 import numpy as np
 
 from class_CompositeKRR import CompositeKRR, KernelComponent
@@ -74,7 +75,8 @@ class SavedExactModel:
             self.train_blocks.append(np.asarray(transform.fit_transform(block), dtype=self.dtype))
             self.transforms.append(transform)
         self.input_widths = [block.shape[1] for block in self.train_blocks]
-        self.train_blocks = [self.train_blocks[i] for i in self.blocks]
+        self.metric_maps = fit_maps(self.train_blocks, self.blocks, kernel_types)
+        self.train_blocks = apply_maps(train_blocks, self.train_blocks, self.blocks, self.metric_maps)
         self.target_transform = make_target_preprocessor(spec.target.normalization, smooth_inverse=spec.target.smooth_inverse)
         self.target_transform.fit(targets)
         self.coefficients = coef
@@ -102,7 +104,7 @@ class SavedExactModel:
             if values.shape[1] != width:
                 raise ValueError("Invalid transformed evaluation descriptor width")
             transformed.append(values)
-        transformed = [transformed[i] for i in self.blocks]
+        transformed = apply_maps(blocks, transformed, self.blocks, self.metric_maps)
         if self.backend == "numpy":
             pred = self.model._composite_kernel(transformed, self.train_blocks) @ self.coefficients
         else:

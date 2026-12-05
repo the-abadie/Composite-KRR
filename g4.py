@@ -3,6 +3,7 @@ from contextlib import nullcontext
 from time import perf_counter
 from types import SimpleNamespace
 
+from metric_search import at_point, powers
 import numpy as np
 from scipy.optimize import minimize
 from scipy.stats import qmc
@@ -82,9 +83,10 @@ def deferred_gradient(cache, x, vectors, *, profile=None):
     torch = require_torch()
     with torch.no_grad():
         n = cache.n_components
+        cache = at_point(cache, x)
         params = vectors[0][0].new_tensor(x)
-        alpha, gamma, weights = params[0].exp(), params[1:n+1].exp(), params[n+1:]
-        zero = np.asarray(x[n+1:]) == 0
+        alpha, gamma, weights = params[0].exp(), params[1:n+1].exp(), params[-n:]
+        zero = np.asarray(x[-n:]) == 0
         if profile:
             skipped = int(zero.sum())
             profile.terms['bandwidth'] += 2 * len(vectors) * (n - skipped)
@@ -113,6 +115,8 @@ class Local:
     def __init__(self, search, cache, blocks, point, branch, cycle, limit):
         self.search, self.cache, self.blocks = search, cache, blocks
         self.bounds = search.bounds(blocks)
+        if blocks and len(point) > 2*len(blocks)+1:
+            self.bounds = np.vstack((self.bounds, [[1., 2.]] * len(powers(cache.kernel_types))))
         self.branch, self.cycle, self.limit = branch, cycle, limit
         self.scale = max(-search.best.best_score_, 1e-15)
         self.best_x, self.best_mae = point.copy(), np.inf
@@ -234,11 +238,12 @@ class Search:
         self.journal.append(dict(event=event, **self.counts(), **kwargs))
 
     def trial(self, cache, blocks, x, branch, cycle, method, vectors=None):
+        cache = at_point(cache, x)
         errors, loss, _ = evaluate(cache, x, gradient=vectors is not None, epsilons=self.smoothing,
                                    adjoints=vectors, defer_gradient=vectors is not None, profile=self.profile)
         n = len(blocks)
         params = dict(alpha=float(np.exp(x[0])), gammas=np.exp(x[1:n+1]).tolist(),
-                      kernel_weights=x[n+1:].tolist(), kernel_types=list(cache.kernel_types),
+                      kernel_weights=x[-n:].tolist(), kernel_types=list(cache.kernel_types),
                       kernel_blocks=list(blocks))
         counts = self.counts()
         counts['objective_evaluations'] += 1
@@ -266,8 +271,17 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     weights = -np.log(np.maximum(sobol[:, n+1:], 1e-15))
     weights[::4] = 1.
     points = np.column_stack((lo + (hi-lo)*sobol[:, :n+1], weights / weights.sum(1)[:, None]))
+    strategy = getattr(budget, "metric_strategy", None)
+    span = np.r_[hi-lo, np.ones(n)]
+    if strategy == "m1":
+        from dataclasses import replace
+        cache = replace(cache, kernel_types=["power:2.0" if f == "rbf" else f for f in cache.kernel_types])
+        # Identical Sobol starts to H20. Release p during gradient refinement.
+        exponents = np.tile(powers(cache.kernel_types), (len(points), 1))
+        points = np.column_stack((points[:, :n+1], exponents, points[:, n+1:]))
+        span = np.r_[span, np.ones(exponents.shape[1])]
     scores = [search.trial(cache, blocks, x, i, 0, 'sobol')[0] for i, x in enumerate(points)]
-    selected = _starts(points, scores, np.r_[hi-lo, np.ones(n)])[:budget.starts]
+    selected = _starts(points, scores, span)[:budget.starts]
     search.event('g4_starts', selected=selected)
     for i in selected:
         Local(search, cache, blocks, points[i], int(i), 0, budget.initial_evaluations).run(points[i])
@@ -290,10 +304,14 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
             with profile.phase('screen_inclusive') if profile else nullcontext():
                 mix, blocks, x = expand(cache, extras, screened, prefix, legal,
                                         build_alternate, lambda: False, journal, cycle, search.smoothing,
-                                        diagnostics=diag, profile=profile)
+                                        diagnostics=diag, profile=profile, strategy=strategy,
+                                        channels=getattr(clock, "wasserstein_channels", {}))
             search.screens += 1
             search.gradients += 1
-            pg = residual(diag['point'], diag['gradient']/scale, search.bounds(diag['blocks']))
+            bounds = search.bounds(diag['blocks'])
+            if strategy == "m1" and diag["n_powers"]:
+                bounds = np.vstack((bounds, [[1., 2.]] * diag["n_powers"]))
+            pg = residual(diag['point'], diag['gradient']/scale, bounds)
             slope = None if diag['min_slope'] is None else diag['min_slope']/scale
         passed = converged(pg, slope, gains)
         search.event('g4_check', cycle=cycle, projected_inf=pg, min_relative_slope=slope,

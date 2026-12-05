@@ -138,6 +138,8 @@ def analyze_kernel_alignment(
             block = np.stack(X[selected, source]).astype(regressor.compute_dtype_)
             block = block.reshape(n_samples, -1)
             transformed = np.asarray(preprocessor.transform(block), dtype=regressor.compute_dtype_)
+            if hasattr(regressor, "metric_maps_"):
+                transformed = regressor.metric_maps_[i].transform(block, transformed)
             bases.append(np.asarray(pairwise_kernel(
                 transformed, metric=regressor.kernel_types_[i],
                 gamma=regressor.gammas_[i],

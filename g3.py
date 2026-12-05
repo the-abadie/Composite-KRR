@@ -1,6 +1,7 @@
 """Active-set family mixtures for exact KRR. Only fold vectors survive a screen solve."""
 from dataclasses import replace
 
+from metric_search import decode, families_for, metric_of, powers
 import numpy as np
 
 from composite_krr.bandwidth import (
@@ -14,12 +15,12 @@ MAX_EXTRA_METRICS = 3
 
 
 def other_metric(base, block, family):
-    return (family == "laplacian") != (base.kernel_types[block] == "laplacian")
+    return metric_of(family) != metric_of(base.kernel_types[block])
 
 
 def view(base, extras, terms):
     """Alias packed fold distances by descriptor and metric, including repeated terms."""
-    sources = [(extras[i], 0) if other_metric(base, i, family) else (base, i)
+    sources = [(extras[i, metric_of(family)], 0) if other_metric(base, i, family) else (base, i)
                for i, family in terms]
     folds = []
     for j, fold in enumerate(base.folds):
@@ -49,6 +50,29 @@ def slopes(source, index, candidates, vectors, baseline):
     return result
 
 
+def _candidates(families, gamma, bounds):
+    return [(f, float(np.clip(np.sqrt(gamma), *bounds)) if decode(f)[1] == "exponential"
+             else gamma) for f in families]
+
+
+def _groups(strategy, base, i, channels):
+    if strategy not in ("m2", "m3"):
+        # Preserve the historical family ordering and sharing of bandwidths.
+        for alternate in (False, True):
+            names = [f for f in FAMILIES if other_metric(base, i, f) == alternate]
+            if strategy == "m1":
+                names = ["power:2.0" if f == "rbf" else f for f in names]
+            yield metric_of(names[0]), names
+        return
+    metrics = ["l1", "l2"]
+    if strategy == "m3":
+        metrics.extend(["cosine", "mahalanobis"])
+        if i in channels:
+            metrics.append(f"w1_{channels[i]}")
+    for metric in metrics:
+        yield metric, list(families_for(metric))
+
+
 def _stream_alternate(base, build, i, families, bounds, vectors, baseline):
     """Stage a single candidate in RAM until all fold medians determine gamma."""
     medians, staged = [], []
@@ -63,26 +87,26 @@ def _stream_alternate(base, build, i, families, bounds, vectors, baseline):
         del source, fold, train, valid
     gamma = _gamma_center_from_distance_medians(medians, bounds)
 
-    candidates = [(f, gamma) for f in families]
+    candidates = _candidates(families, gamma, bounds)
     return gamma, slopes(replace(base, folds=staged), 0, candidates, vectors, baseline)
 
 
 def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, epsilons, *,
-           diagnostics=None, profile=None):
+           diagnostics=None, profile=None, strategy=None, channels=None):
     """Prune zeroes, rank inactive families with one shared adjoint per fold and admit up to four."""
     from g1 import evaluate
     entries = list(zip(params[prefix+"kernel_blocks"], params[prefix+"kernel_types"],
                        params[prefix+"gammas"], params[prefix+"kernel_weights"], strict=True))
     live = [(i, f, gamma, w) for i, f, gamma, w in entries if w > 0.]
     active = {(i, f) for i, f, _, _ in live}
-    needed = {i for i, f in active if other_metric(base, i, f)}
+    needed = {(i, metric_of(f)) for i, f in active if other_metric(base, i, f)}
     for i in list(extras):
         if i not in needed:
             del extras[i]
 
     def point():
         return np.r_[np.log(params[prefix+"alpha"]), np.log([r[2] for r in live]),
-                     [r[3] for r in live]]
+                     powers([r[1] for r in live]), [r[3] for r in live]]
 
     def current():
         return view(base, extras, [(i, f) for i, f, _, _ in live])
@@ -91,39 +115,46 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
     x = point()
     _, _, gradient = evaluate(current(), x, epsilons=epsilons, adjoints=vectors, profile=profile)
     if diagnostics is not None:
-        diagnostics.update(point=x, gradient=gradient, blocks=[r[0] for r in live])
+        diagnostics.update(point=x, gradient=gradient, blocks=[r[0] for r in live],
+                           n_powers=len(x)-2*len(live)-1)
     baseline = gradient[-len(live):] @ x[-len(live):]
     centers = _gamma_centers_from_distance_cache(base, legal)
     ranked = []
-    # Screen the resident distances first. Stream other metrics one descriptor at a time.
-    for alternate in (False, True):
-        for i in range(base.n_components):
-            if expired() or len(live) >= MAX_TERMS:
-                break
-            families = [f for f in FAMILIES if (i, f) not in active
-                        and other_metric(base, i, f) == alternate]
+    # Never build a second cache for a radial profile on the same geometry.
+    for i in range(base.n_components):
+        if expired() or len(live) >= MAX_TERMS:
+            break
+        for metric, names in _groups(strategy, base, i, channels or {}):
+            key = i, metric
+            families = [f for f in names if (i, f) not in active and not (
+                f.startswith("power:") and any(b == i and a.startswith("power:") for b, a in active))]
             if not families:
                 continue
-            if alternate and i not in extras:
-                # An absent metric cannot have an active peer.
+            alternate = metric != metric_of(base.kernel_types[i])
+            if alternate and key not in extras:
                 gamma, values = _stream_alternate(base, build, i, families, legal[i], vectors, baseline)
+                candidates = _candidates(families, gamma, legal[i])
             else:
-                source, index = (extras[i], 0) if alternate else (base, i)
-                peers = [(w, gamma) for b, f, gamma, w in live
-                         if b == i and other_metric(base, i, f) == alternate]
-                gamma = max(peers)[1] if peers else centers[i]
-                candidates = [(f, gamma) for f in families]
+                source, index = (extras[key], 0) if alternate else (base, i)
+                peers = [(w, g, f) for b, f, g, w in live if b == i and metric_of(f) == metric]
+                gamma = centers[i]
+                if peers:
+                    _, gamma, peer = max(peers)
+                    if decode(peer)[1] == "exponential":
+                        gamma = float(np.clip(gamma**2, *legal[i]))
+                candidates = _candidates(families, gamma, legal[i])
                 values = slopes(source, index, candidates, vectors, baseline)
                 del source
-            ranked.extend((float(s), i, f, float(gamma)) for f, s in zip(families, values))
+            ranked.extend((float(s), i, f, float(g)) for (f, g), s in zip(candidates, values))
     added = []
     for slope, i, family, gamma in sorted(ranked):
         if slope >= 0 or len(added) == 4 or len(live) == MAX_TERMS:
             break
-        if other_metric(base, i, family) and i not in extras:
+        key = i, metric_of(family)
+        if other_metric(base, i, family) and key not in extras:
             if len(extras) >= MAX_EXTRA_METRICS or expired():
                 continue
-            extras[i] = build(i, family)
+            extras[key] = build(i, family)
         live.append((i, family, gamma, 0.))
         added.append((i, family))
     if diagnostics is not None:

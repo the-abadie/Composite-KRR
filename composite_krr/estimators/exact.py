@@ -1,4 +1,5 @@
 """Scikit-learn adapter for exact composite KRR on NumPy or PyTorch."""
+from metric_search import apply_maps, fit_maps
 import numpy as np
 from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.utils.validation import check_is_fitted
@@ -157,7 +158,8 @@ class CompositeKRREstimator(BaseEstimator, RegressorMixin):
                 task_coupling=self.task_coupling,
                 dtype=compute_dtype,
             )
-        self.model_.fit([X_blocks_t[i] for i in self.kernel_blocks_], y_array)
+        self.metric_maps_ = fit_maps(X_blocks_t, self.kernel_blocks_, kernel_types)
+        self.model_.fit(apply_maps(X_blocks, X_blocks_t, self.kernel_blocks_, self.metric_maps_), y_array)
         self.transformed_feature_counts_ = [int(b.shape[1]) for b in X_blocks_t]
         self.n_features_in_ = n_blocks
         self.names_ = names
@@ -192,7 +194,9 @@ class CompositeKRREstimator(BaseEstimator, RegressorMixin):
         ]
 
         indices = getattr(self, "kernel_blocks_", range(len(X_blocks_t)))
-        prediction = self.model_.predict([X_blocks_t[i] for i in indices])
+        terms = (apply_maps(X_blocks, X_blocks_t, indices, self.metric_maps_)
+                 if hasattr(self, "metric_maps_") else [X_blocks_t[i] for i in indices])
+        prediction = self.model_.predict(terms)
         if self.linear_baseline_ is not None:
             baseline = predict_linear_baseline(X_blocks[self.linear_baseline_index_], self.linear_baseline_)
             prediction = prediction + (baseline[:, 0] if prediction.ndim == 1 else baseline)

@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 
+from metric_search import decode
 import numpy as np
 from scipy.spatial.distance import pdist, squareform, cdist
 
@@ -27,6 +28,10 @@ def distance_spec_for_kernel(kernel_type: str) -> KernelDistanceSpec:
         )
 
     kernel_type = kernel_type.lower()
+    if ":" in kernel_type or kernel_type == "exponential":
+        metric, _, _ = decode(kernel_type)
+        l1 = metric == "l1" or metric.startswith("w1_")
+        return KernelDistanceSpec(kernel_type, 1 if l1 else 2, not l1)
     if kernel_type in ("rbf", "matern32", "matern52", "rational_quadratic"):
         return KernelDistanceSpec(kernel_type=kernel_type, p=2, squared=True)
     if kernel_type == "laplacian":
@@ -200,8 +205,12 @@ def pairwise_cross_lp_distance(
 
 def radial_numpy(distance, gamma, family, *, out=None):
     """Transform a cached distance without mutating it unless out aliases it."""
-    family = distance_spec_for_kernel(family).kernel_type
-    if family in ("rbf", "laplacian"):
+    _, family, power = decode(distance_spec_for_kernel(family).kernel_type)
+    if family in ("power", "exponential"):
+        z = np.power(distance, .5 if power is None else power/2, out=out)
+        z *= -float(gamma)
+        return np.exp(z, out=z)
+    if family == "rbf":
         z = np.multiply(distance, -float(gamma), out=out)
         return np.exp(z, out=z)
     z = np.multiply(distance, float(gamma), out=out)
@@ -222,8 +231,15 @@ def radial_numpy(distance, gamma, family, *, out=None):
 
 def radial_torch(distance, gamma, family, *, out=None):
     """Vectorized device operations for scalar and batched bandwidths."""
-    family = distance_spec_for_kernel(family).kernel_type
-    exponential = family in ("rbf", "laplacian")
+    _, family, power = decode(distance_spec_for_kernel(family).kernel_type)
+    if family in ("power", "exponential"):
+        from composite_krr.torch_runtime import require_torch
+        torch = require_torch()
+        if getattr(gamma, "ndim", 0):
+            distance = distance.expand(torch.broadcast_shapes(distance.shape, gamma.shape))
+        z = torch.pow(distance, .5 if power is None else power/2, out=out)
+        return z.mul_(-gamma).exp_()
+    exponential = family == "rbf"
     scale = -gamma if exponential else gamma
     if out is None:
         z = distance * scale
@@ -255,6 +271,11 @@ def radial_torch(distance, gamma, family, *, out=None):
 
 def pairwise_kernel(X, Y=None, *, metric, gamma):
     """Direct NumPy fit, prediction and alignment share the same kernel map."""
+    if ":" in metric or metric == "exponential":
+        spec = distance_spec_for_kernel(metric)
+        other = X if Y is None else Y
+        distance = cdist(X, other, "sqeuclidean" if spec.squared else "cityblock")
+        return radial_numpy(distance, gamma, metric, out=distance)
     if metric.lower() in ("matern32", "matern52", "rational_quadratic"):
         distance = (pairwise_self_lp_distance(X, 2, squared=True, dtype=X.dtype)
                     if Y is None or Y is X else
