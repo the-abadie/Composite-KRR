@@ -405,6 +405,23 @@ bounded nonnegative amplitudes, normalizes them to sum to one, and adds
 half the squared deviation of the raw sum from one to remove scale ambiguity.
 This penalty never enters model selection. All arms allow exact zero weights.
 
+Two further choices use exact repeated expansion starts as a stopping signal.
+Set `paired_optimizer` and the output parent to the same arm name.
+
+- `g4h20` (H20) uses one fifth of each local evaluation cap for projected
+  Adam (rounded down, minimum one step), then starts SLSQP at Adam's best
+  exact CV point. It stops before repeating an expansion start.
+- `g4rescue` (H-rescue) uses SLSQP alone until an expansion start repeats.
+  Once per fit it uses that cycle for the original half-budget Adam warm-up
+  and SLSQP refinement from Adam's best CV point. A further repeat stops
+  the fit. The journal records the trigger as `g4_rescue`.
+
+Both reuse an unchanged incumbent's screen, respect the same local caps,
+and log `duplicate_stall` separately from convergence. Leave
+`alternative_restart` off for these arms. With the example budget H20
+uses up to 32 Adam steps per initial start and 40 per expansion, while
+the rescue cycle allows up to 100 Adam steps.
+
 G4 scores 96 seeded Sobol points, refines 2–8 diverse starts independently,
 then reopens the best exact CV solution for each G3-style mixture expansion.
 Each local call ends on solver termination or its evaluation ceiling. Line

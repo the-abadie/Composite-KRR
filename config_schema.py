@@ -229,7 +229,8 @@ class G4Budget(ConfigModel):
 
 class SearchConfig(ConfigModel):
     g4_budget: G4Budget | None = Field(default=None, exclude_if=lambda v: v is None)
-    paired_optimizer: Literal["control", "g1", "g1_adaptive", "g2", "g25", "g3", "g4s", "g4a", "g4l", "g4h"] | None = Field(default=None, exclude_if=lambda v: v is None,
+    paired_optimizer: Literal["control", "g1", "g1_adaptive", "g2", "g25", "g3", "g4s", "g4a", "g4l",
+                              "g4h", "g4h20", "g4rescue"] | None = Field(default=None, exclude_if=lambda v: v is None,
         description="G4 requires g4_budget. Earlier gradient arms use the sibling control time on the same device.")
     seed: Seed | None = Field(default=None, description="Optimizer seed; null inherits the run/split seed.")
     history_batch_size: PositiveInt = Field(default=32, description="Maximum cached candidates per durable history checkpoint; rounded up to the GPU candidate batch size.")
@@ -373,6 +374,8 @@ class RunConfig(ConfigModel):
         g4 = (self.search.paired_optimizer or "").startswith("g4")
         if g4 != (self.search.g4_budget is not None):
             raise ValueError("Specify search.g4_budget exactly for G4 searches.")
+        if self.search.paired_optimizer in ("g4rescue", "g4h20") and self.search.g4_budget.alternative_restart:
+            raise ValueError("H-rescue and H20 have their own duplicate policies. Disable alternative_restart.")
         if self.search.paired_optimizer:
             if (g4 or self.search.paired_optimizer == "g3") and len(self.descriptors) > 16:
                 raise ValueError("G3/G4 support at most 16 initial descriptors.")

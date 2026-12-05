@@ -18,6 +18,10 @@ GAIN_TOL = 1e-3
 
 def simplex(w):
     """Euclidean projection onto the nonnegative unit simplex."""
+    # At large offsets subtracting one can round back to the maximum,
+    # leaving no active coordinate. Translation preserves the projection.
+    if np.max(np.abs(w)) >= 2.**50:
+        w = np.maximum(w - w.max(), -1.)
     ordered = np.sort(w)[::-1]
     shifts = (ordered.cumsum() - 1.) / np.arange(1, len(w)+1)
     return np.maximum(w - shifts[np.flatnonzero(ordered > shifts)[-1]], 0.)
@@ -170,7 +174,7 @@ class Local:
             x[k:] = diagonal_simplex(x[k:], step[k:])
         return 'step_limit'
 
-    def run(self, point):
+    def run(self, point, *, rescue=False):
         arm = self.search.clock.arm
         try:
             if arm == 'g4a':
@@ -178,10 +182,12 @@ class Local:
             elif arm == 'g4l':
                 reason = self.lbfgsb(point)
             else:
-                if arm == 'g4h':
-                    warmup = self.adam(point, self.limit//2)
+                if arm in ('g4h', 'g4h20') or rescue:
+                    steps = max(1, self.limit//5) if arm == 'g4h20' else self.limit//2
+                    warmup = self.adam(point, steps)
                     self.search.event('g4_switch', branch=self.branch, cycle=self.cycle,
-                                      reason=warmup, evaluations=self.evals, best_mae=self.best_mae)
+                                      reason=warmup, evaluations=self.evals, best_mae=self.best_mae,
+                                      adam_steps=steps, rescue=rescue)
                     point = self.best_x
                     self.method = 'slsqp'
                 reason = self.slsqp(point)
@@ -260,11 +266,12 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     screened = None
     restarted = False
     seen = {}
+    detect_duplicates = budget.alternative_restart or clock.arm in ('g4rescue', 'g4h20')
     for cycle in range(1, budget.cycles+2):
         before = -search.best.best_score_
         scale = max(before, 1e-15)
         # Search.trial replaces the incumbent dict only on strict CV improvement.
-        reuse = budget.alternative_restart and screened is search.best.best_params_
+        reuse = detect_duplicates and screened is search.best.best_params_
         if not reuse:
             screened = search.best.best_params_
             diag = {}
@@ -284,26 +291,31 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         if cycle > budget.cycles:
             break
         point = x
-        if budget.alternative_restart:
+        rescue = False
+        if detect_duplicates:
             layout = (tuple(blocks), tuple(mix.kernel_types))
             key = (layout, tuple(x))
             if key in seen:
-                if restarted:
-                    reason = 'duplicate_stall'
-                    search.event('g4_duplicate_stop', cycle=cycle, original_cycle=seen[key])
-                    break
-                point = alternate_start(x, search.bounds(blocks), seed)
-                if (layout, tuple(point)) in seen:
+                if restarted or clock.arm == 'g4h20':
                     reason = 'duplicate_stall'
                     search.event('g4_duplicate_stop', cycle=cycle, original_cycle=seen[key])
                     break
                 restarted = True
-                search.event('g4_restart', cycle=cycle, original_cycle=seen[key],
-                             seed=seed, blocks=blocks, families=mix.kernel_types,
-                             original=x, alternative=point)
-            seen[layout, tuple(point)] = cycle
-        Local(search, mix, blocks, point, search.lead, cycle, budget.cycle_evaluations).run(point)
-        if not budget.alternative_restart or screened is not search.best.best_params_:
+                if clock.arm == 'g4rescue':
+                    rescue = True
+                    search.event('g4_rescue', cycle=cycle, original_cycle=seen[key], best_mae=before)
+                else:
+                    point = alternate_start(x, search.bounds(blocks), seed)
+                    if (layout, tuple(point)) in seen:
+                        reason = 'duplicate_stall'
+                        search.event('g4_duplicate_stop', cycle=cycle, original_cycle=seen[key])
+                        break
+                    search.event('g4_restart', cycle=cycle, original_cycle=seen[key],
+                                 seed=seed, blocks=blocks, families=mix.kernel_types,
+                                 original=x, alternative=point)
+            seen.setdefault((layout, tuple(point)), cycle)
+        Local(search, mix, blocks, point, search.lead, cycle, budget.cycle_evaluations).run(point, rescue=rescue)
+        if not detect_duplicates or screened is not search.best.best_params_:
             del mix
         gains.append((before+search.best.best_score_)/scale)
         search.event('g4_cycle_end', cycle=cycle, gain=gains[-1], best_mae=-search.best.best_score_)

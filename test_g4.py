@@ -38,7 +38,8 @@ class G4Tests(unittest.TestCase):
         np.testing.assert_allclose(deferred_gradient(cache, p, vectors), expected[2], atol=1e-11)
 
     def test_normalized_gradient_and_projection(self):
-        from g4 import diagonal_simplex, normalized_objective
+        from g4 import diagonal_simplex, normalized_objective, simplex
+        np.testing.assert_array_equal(simplex(np.array([1e20, 1e20, -1e20])), [.5, .5, 0.])
         z = np.array([.1, .2, .3, .6])
         def fun(z):
             return normalized_objective(z, 1, lambda x: x @ x, lambda x: 2*x)
@@ -84,6 +85,42 @@ class G4Tests(unittest.TestCase):
             self.assertEqual(sum(c.args[0]=='g4_restart' for c in search.event.call_args_list), 1)
             search.stage.finish.assert_called_once_with(stop_reason='duplicate_stall')
 
+        budget.alternative_restart = False
+        for arm, expected in [('g4rescue', [False, True]), ('g4h20', [False])]:
+            search = Mock(screens=0, gradients=0, lead=1)
+            search.bounds.return_value = bounds
+            search.trial.return_value = (1., 1.)
+            search.best.best_score_ = -1.
+            with (patch('g4.Search', return_value=search), patch('g4.Local') as local,
+                  patch('g4.expand', side_effect=screen) as expand, patch('g4.attach_random_search_history')):
+                g4.optimize(SimpleNamespace(n_components=2), [1.,2.], [[1.,2.]]*2,
+                            None, 12, '', None, SimpleNamespace(limits=budget, arm=arm))
+            self.assertEqual(expand.call_count, 1)
+            calls = local.return_value.run.call_args_list
+            self.assertEqual([c.kwargs['rescue'] for c in calls[2:]], expected)
+            self.assertEqual(sum(c.args[0]=='g4_rescue' for c in search.event.call_args_list), sum(expected))
+            search.stage.finish.assert_called_once_with(stop_reason='duplicate_stall')
+
+    def test_hybrid_handoff_uses_best_point_and_shared_cap(self):
+        from unittest.mock import Mock
+        from g4 import Local
+        for arm, rescue, limit, steps in [('g4h20', False, 160, 32), ('g4h20', False, 200, 40),
+                                           ('g4rescue', True, 200, 100), ('g4rescue', False, 200, 0)]:
+            search = Mock()
+            search.clock.arm = arm
+            search.best.best_score_ = -1.
+            start = np.array([0., 1.])
+            local = Local(search, None, [], start, 1, 1, limit)
+            local.best_x = np.array([.2, 1.])
+            local.adam = Mock(return_value='step_limit')
+            local.slsqp = Mock(return_value='ok')
+            local.run(start, rescue=rescue)
+            if steps:
+                local.adam.assert_called_once_with(start, steps)
+            else:
+                local.adam.assert_not_called()
+            local.slsqp.assert_called_once_with(local.best_x if steps else start)
+
     def test_search(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -92,14 +129,15 @@ class G4Tests(unittest.TestCase):
             np.save(root/'z.npy', x**2)
             np.save(root/'y.npy', np.exp(x[:, 0] + x[:, 2]**2/4))
             screens = []
-            for arm in ('g4s', 'g4a', 'g4l', 'g4h'):
+            for arm in ('g4s', 'g4a', 'g4l', 'g4h', 'g4rescue', 'g4h20'):
                 out = root/arm/'seed_1'
                 cfg = KRRConfig.from_mapping(dict(
                     descriptors=[dict(id="x", path=str(root/'x.npy'), kernel="rbf"),
                                  dict(id="z", path=str(root/'z.npy'), kernel="laplacian")],
                     target=dict(path=str(root/'y.npy'), normalization='log_standard'),
                     split=dict(mode="random", n_train=36, n_folds=3),
-                    search=dict(paired_optimizer=arm, g4_budget=dict(starts=2, initial_evaluations=12, alternative_restart=True,
+                    search=dict(paired_optimizer=arm, g4_budget=dict(starts=2, initial_evaluations=12,
+                                                                    alternative_restart=arm not in ('g4rescue','g4h20'),
                                                                     cycles=2, cycle_evaluations=16)),
                     execution=dict(backend="pytorch", n_jobs=1, torch=dict(device="cpu"),
                                    distance_cache=dict(n_jobs=1, storage="device_packed")),
@@ -110,7 +148,14 @@ class G4Tests(unittest.TestCase):
                 trials = [r for r in events if r['event']=='trial']
                 methods = {r['method'] for r in trials[96:]}
                 self.assertEqual(methods, dict(g4s={'slsqp'}, g4l={'lbfgsb'},
-                                               g4h={'adam', 'slsqp'}, g4a={'adam'})[arm])
+                                               g4h={'adam', 'slsqp'}, g4a={'adam'},
+                                               g4h20={'adam', 'slsqp'},
+                                               g4rescue=({'adam','slsqp'} if any(e['event']=='g4_rescue'
+                                                         for e in events) else {'slsqp'}))[arm])
+                if arm == 'g4h20':
+                    for e in events:
+                        if e['event']=='g4_switch':
+                            self.assertEqual(e['adam_steps'], 3 if e['cycle'] else 2)
                 screens.append([r['params'] for r in trials[:96]])
                 self.assertEqual(screens[0], screens[-1])
                 end = next(r for r in events if r['event']=='g4_end')
