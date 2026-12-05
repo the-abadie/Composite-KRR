@@ -3,7 +3,10 @@ from dataclasses import replace
 
 import numpy as np
 
-from composite_krr.bandwidth import _gamma_centers_from_distance_cache
+from composite_krr.bandwidth import (
+    _gamma_center_from_distance_medians, _gamma_centers_from_distance_cache, _positive_finite_median,
+)
+from composite_krr.packed_distances import dense_distance
 
 FAMILIES = ("rbf", "laplacian", "matern32", "matern52", "rational_quadratic")
 MAX_TERMS = 16
@@ -35,13 +38,33 @@ def slopes(source, index, candidates, vectors, baseline):
     total = 0.
     for fold, (c, g, v) in zip(source.folds, vectors, strict=True):
         def dot(dist, left):
-            return _contract([dist[index]] * count, left, c, gammas, [0.] * count,
+            # For host-staged candidates only the current matrix enters VRAM.
+            data = dist[index].to(device=c.device, dtype=c.dtype)
+            return _contract([data] * count, left, c, gammas, [0.] * count,
                              families, weights_only=True)
         total = total + (dot(fold.validation_train_distances, g) - dot(fold.train_distances, v))
     result = (total / len(vectors)).cpu().numpy() - baseline
     if not np.isfinite(result).all():
         raise FloatingPointError("Nonfinite G3 directional derivative.")
     return result
+
+
+def _stream_alternate(base, build, i, families, bounds, vectors, baseline):
+    """Stage a single candidate in RAM until all fold medians determine gamma."""
+    medians, staged = [], []
+    for j in range(len(vectors)):
+        source = build(i, families[0], fold_index=j)
+        fold, = source.folds
+        train, = fold.train_distances
+        valid, = fold.validation_train_distances
+        medians.append(_positive_finite_median(dense_distance(train), device=valid.device))
+        staged.append(replace(fold, train_distances=[train.to(device="cpu", dtype=train.dtype)],
+                              validation_train_distances=[valid.cpu()]))
+        del source, fold, train, valid
+    gamma = _gamma_center_from_distance_medians(medians, bounds)
+
+    candidates = [(f, gamma) for f in families]
+    return gamma, slopes(replace(base, folds=staged), 0, candidates, vectors, baseline)
 
 
 def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, epsilons, *, diagnostics=None):
@@ -80,19 +103,18 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
                         and other_metric(base, i, f) == alternate]
             if not families:
                 continue
-            source, index, center = base, i, centers[i]
-            if alternate:
-                source = extras.get(i) or build(i, families[0])
-                index = 0
-                center, = _gamma_centers_from_distance_cache(source, [legal[i]])
-            # Use the strongest current term on the same metric, or its median prior.
-            peers = [(w, gamma) for b, f, gamma, w in live
-                     if b == i and other_metric(base, i, f) == alternate]
-            gamma = max(peers)[1] if peers else center
-            candidates = [(f, gamma) for f in families]
-            values = slopes(source, index, candidates, vectors, baseline)
+            if alternate and i not in extras:
+                # An absent metric cannot have an active peer.
+                gamma, values = _stream_alternate(base, build, i, families, legal[i], vectors, baseline)
+            else:
+                source, index = (extras[i], 0) if alternate else (base, i)
+                peers = [(w, gamma) for b, f, gamma, w in live
+                         if b == i and other_metric(base, i, f) == alternate]
+                gamma = max(peers)[1] if peers else centers[i]
+                candidates = [(f, gamma) for f in families]
+                values = slopes(source, index, candidates, vectors, baseline)
+                del source
             ranked.extend((float(s), i, f, float(gamma)) for f, s in zip(families, values))
-            del source
     added = []
     for slope, i, family, gamma in sorted(ranked):
         if slope >= 0 or len(added) == 4 or len(live) == MAX_TERMS:

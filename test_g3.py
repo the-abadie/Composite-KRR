@@ -20,6 +20,59 @@ from search_random import staged_random_search_cv
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
 class G3Tests(unittest.TestCase):
+    def test_streamed_alternate_matches_resident_screen(self):
+        import torch
+        from dataclasses import replace
+        from composite_krr.bandwidth import _gamma_centers_from_distance_cache
+        from composite_krr.packed_distances import pack_distances
+        from g3 import _stream_alternate, slopes
+        from pytorch_backend import TorchDistanceCache, TorchFoldDistanceCache
+
+        for device in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []):
+            folds, vectors, seen = [], [], []
+            rng = np.random.default_rng(10)
+            def tensor(x):
+                return torch.as_tensor(x, device=device)
+            for j, n in enumerate([8, 9, 9]):
+                x = rng.normal(size=(13, 3)) * j
+                d = tensor(cdist(x, x[:n], "sqeuclidean"))
+                train = pack_distances(d[:n], 3) if j != 1 else d[:n]
+                folds.append(TorchFoldDistanceCache(j, [train], [d[n:]], None, None, d[n:], None))
+                vectors.append(tuple(tensor(rng.normal(size=k)) for k in (n, 13-n, n)))
+            cache = TorchDistanceCache(folds, ["a"], ["rbf"], ["none"], [None], [False],
+                                       device, torch.float64)
+            def build(i, family, *, fold_index):
+                seen.append(fold_index)
+                return replace(cache, folds=[folds[fold_index]])
+            bounds = (.001, 10.)
+            families = ["matern32", "matern52", "rbf", "rational_quadratic"]
+            gamma, = _gamma_centers_from_distance_cache(cache, [bounds])
+            expected = slopes(cache, 0, [(f, gamma) for f in families], vectors, .1)
+            actual, values = _stream_alternate(cache, build, 0, families, bounds, vectors, .1)
+            self.assertEqual(seen, [0, 1, 2])
+            self.assertEqual(actual, gamma)
+            np.testing.assert_array_equal(values, expected)
+
+    def test_in_place_euclidean_matches_original_arithmetic(self):
+        import torch
+        from composite_krr.torch_distances import (
+            pairwise_self_lp_distance_pytorch, pairwise_cross_lp_distance_pytorch,
+        )
+        for device in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []):
+            x = torch.as_tensor(np.random.default_rng(12).normal(size=(35, 5)), device=device)
+            for y in [x, x[:13]]:
+                ref = ((x*x).sum(1)[:, None] + (y*y).sum(1)[None, :] - 2.*(x @ y.T)).clamp_min(0.)
+                for squared in (True, False):
+                    kwargs = dict(p=2, block_size=7, squared=squared, device=device, dtype=x.dtype)
+                    expected = ref if squared else ref.sqrt()
+                    if y is x:
+                        actual = pairwise_self_lp_distance_pytorch(x, **kwargs)
+                        if not squared:
+                            expected.fill_diagonal_(0.)
+                    else:
+                        actual = pairwise_cross_lp_distance_pytorch(x, y, **kwargs)
+                    self.assertTrue(torch.equal(actual, expected))
+
     def test_activation_slope(self):
         import torch
         from g1 import evaluate

@@ -2,6 +2,21 @@
 from composite_krr.torch_runtime import as_torch_tensor, require_torch, resolve_torch_device, resolve_torch_dtype
 
 
+def _euclidean_squared(X, Y, block_size, torch):
+    """Reuse the Gram allocation and preserve (xx + yy) - 2*xy rounding."""
+    xx = torch.sum(X * X, dim=1)
+    yy = xx if Y is X else torch.sum(Y * Y, dim=1)
+    gram = X @ Y.T
+    if gram.requires_grad:
+        return torch.clamp(xx[:, None] + yy[None, :] - 2.0 * gram, min=0.0)
+    gram.mul_(-2.0)
+    slab = max(1, block_size)
+    for start in range(0, len(X), slab):
+        stop = start + slab
+        gram[start:stop].add_(xx[start:stop, None] + yy[None, :])
+    return gram.clamp_min_(0.0)
+
+
 def pairwise_self_lp_distance_pytorch(
     X,
     p: float,
@@ -29,12 +44,10 @@ def pairwise_self_lp_distance_pytorch(
         return torch.zeros((1, 1), dtype=resolved_dtype, device=resolved_device)
 
     if p == 2:
-        sq_norms = torch.sum(X * X, dim=1)
-        dist2 = sq_norms[:, None] + sq_norms[None, :] - 2.0 * (X @ X.T)
-        dist2 = torch.clamp(dist2, min=0.0)
+        dist2 = _euclidean_squared(X, X, block_size, torch)
         if squared:
             return dist2
-        dist = torch.sqrt(dist2)
+        dist = torch.sqrt(dist2) if dist2.requires_grad else dist2.sqrt_()
         dist.fill_diagonal_(0.0)
         return dist
 
@@ -113,13 +126,10 @@ def pairwise_cross_lp_distance_pytorch(
         )
 
     if p == 2:
-        x_sq_norms = torch.sum(X * X, dim=1)
-        y_sq_norms = torch.sum(Y * Y, dim=1)
-        dist2 = x_sq_norms[:, None] + y_sq_norms[None, :] - 2.0 * (X @ Y.T)
-        dist2 = torch.clamp(dist2, min=0.0)
+        dist2 = _euclidean_squared(X, Y, block_size, torch)
         if squared:
             return dist2
-        return torch.sqrt(dist2)
+        return torch.sqrt(dist2) if dist2.requires_grad else dist2.sqrt_()
 
     if p == 1:
         return torch.cdist(X, Y, p=1)

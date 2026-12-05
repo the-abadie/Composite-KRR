@@ -744,17 +744,18 @@ def staged_random_search_cv(
         if kernel_family_cv or (search_clock is not None and search_clock.arm not in ("control", "g1", "g1_adaptive")):
             from sklearn.model_selection import check_cv
             # Reuse the actual ordered folds, including for stateful splitters.
-            frozen_cv = check_cv([(fold.train_indices, fold.validation_indices)
-                                  for fold in distance_cache.folds])
+            splits = [(fold.train_indices, fold.validation_indices) for fold in distance_cache.folds]
+            frozen_cv = check_cv(splits)
             blocks = np.asarray(X, dtype=object)
 
             metadata = {key: getattr(scoring_distance_cache, key) for key in
                         ("names", "normalizations", "pca_components", "pca_whiten")}
             # Keep the incumbent and one alternate block. Winning distances replace
             # their predecessors before preparing the next block, including on CUDA.
-            def build_alternate(index, family):
+            def build_alternate(index, family, *, fold_index=None):
                 alternate = build_distance_cache(
-                    blocks[:, index:index + 1], y, frozen_cv,
+                    blocks[:, index:index + 1], y,
+                    frozen_cv if fold_index is None else check_cv([splits[fold_index]]),
                     names=[metadata["names"][index]], kernel_types=[family],
                     normalizations=[metadata["normalizations"][index]],
                     pca_components=[metadata["pca_components"][index]],
