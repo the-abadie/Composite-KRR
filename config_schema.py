@@ -91,6 +91,8 @@ class TargetConfig(ConfigModel):
     path: Text
     name: Text | Annotated[list[Text], Field(min_length=1)] = "target"
     normalization: Literal["none", "standard", "log", "log1p", "log_standard", "log1p_standard", "boxcox_standard", "yeojohnson_standard", "yeojohnson_bounded_standard", "negate_log_standard", "negate_boxcox_standard", "asinh_iqr_standard", "signed_sqrt_standard", "cbrt_standard", "signed_log_iqr_standard", "asinh_median_iqr_standard"] = "standard"
+    smooth_inverse: bool = Field(default=False, exclude_if=lambda value: not value,
+        description="Limit bounded Yeo–Johnson extrapolation with a one-SD tanh tail on each side.")
     yeojohnson_bounds: list[float] | None = Field(default=None, exclude_if=lambda value: value is None,
         description="Explicit bounds for bounded Yeo–Johnson. This engine supports [0, 2].")
     readout: ExtensiveReadoutConfig | None = Field(default=None, exclude_if=lambda value: value is None,
@@ -99,6 +101,9 @@ class TargetConfig(ConfigModel):
 
     @model_validator(mode="after")
     def bounded_power(self):
+        if self.smooth_inverse and (self.normalization != "yeojohnson_bounded_standard"
+                                    or self.yeojohnson_bounds != [0., 2.]):
+            raise ValueError("smooth_inverse requires bounded Yeo–Johnson with explicit [0, 2] bounds.")
         if self.yeojohnson_bounds is not None and (
                 self.normalization != "yeojohnson_bounded_standard" or self.yeojohnson_bounds != [0., 2.]):
             raise ValueError("Explicit yeojohnson_bounds require bounded Yeo–Johnson with [0, 2].")

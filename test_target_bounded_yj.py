@@ -46,6 +46,49 @@ class TargetBoundedYJTests(unittest.TestCase):
         self.assertLess(old.lambdas_[0],0)
         self.assertGreater(old.lambdas_[1],2)
 
+    def test_smooth_training_limits_and_schema(self):
+        f = self.fixture
+        est = f.estimator(self.name)
+        est.transformer.set_params(smooth_inverse=True)
+        altered = f.signed.copy()
+        train, val = next(f.cv.split(f.X))
+        altered[val] += 1000
+        for labels in (f.signed, altered):
+            t = f.cache(est, labels).folds[0].target_transformer
+            z = t.transform(f.signed[train])
+            np.testing.assert_allclose(t.z_min_, z.min(0))
+            np.testing.assert_allclose(t.z_max_, z.max(0))
+            np.testing.assert_allclose(t.inverse_transform(z), f.signed[train], atol=1e-10)
+            self.assertEqual(fitted_target_record(t)["smooth_inverse"]["z_min"], t.z_min_.tolist())
+        from config_schema import TargetConfig
+        with self.assertRaises(ValueError):
+            TargetConfig(path="y", smooth_inverse=True)
+        target = TargetConfig(path="y", normalization=self.name, yeojohnson_bounds=[0., 2.], smooth_inverse=True)
+        self.assertTrue(target.model_dump()["smooth_inverse"])
+        self.assertNotIn("smooth_inverse", TargetConfig(path="y").model_dump())
+
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "Torch unavailable")
+    def test_smooth_inverse_extremes_and_adjoint(self):
+        import torch
+        from g1 import _inverse_and_slope
+        from pytorch_backend import _inverse_transform_tensor_pytorch
+        y = np.random.default_rng(3).lognormal(1., 1.5, (500, 1))
+        for data in (y, -y, np.hstack((y, -y))):
+            raw = make_target_preprocessor(self.name).fit(data)
+            t = make_target_preprocessor(self.name, smooth_inverse=True).fit(data)
+            z = np.stack([t.z_min_-10000, t.z_min_-.5, t.z_min_, t.z_max_, t.z_max_+.5, t.z_max_+10000])
+            b = np.clip(z, t.z_min_, t.z_max_)
+            expected = raw.inverse_transform(b + np.tanh(z-b))
+            np.testing.assert_allclose(t.inverse_transform(z), expected)
+            values = torch.tensor(z, device=os.environ.get("KRR_TEST_TORCH_DEVICE", "cpu"))
+            actual = _inverse_transform_tensor_pytorch(t, values[None])
+            np.testing.assert_allclose(actual[0].cpu(), expected, atol=1e-10)
+            if data.shape[1] == 1:
+                pred, slope = _inverse_and_slope(t, values.flatten())
+                diff = (t.inverse_transform(z+1e-5)-t.inverse_transform(z-1e-5))/2e-5
+                np.testing.assert_allclose(pred.cpu(), expected.ravel(), atol=1e-10)
+                np.testing.assert_allclose(slope.cpu(), diff.ravel(), rtol=1e-6, atol=1e-8)
+
     def test_constant_column_and_arbitrary_latent_inverse(self):
         f=self.fixture
         constant=make_target_preprocessor(self.name).fit(np.full((20,1),7.))

@@ -208,7 +208,7 @@ def _execute(spec):
         readout_settings["readout"] = spec.target.readout.model_dump(mode="json")
     estimator = estimator_type(
         regressor=base_estimator,
-        transformer=preprocess.make_target_preprocessor(spec.target.normalization),
+        transformer=preprocess.make_target_preprocessor(spec.target.normalization, smooth_inverse=spec.target.smooth_inverse),
         **readout_settings,
     )
 
@@ -403,6 +403,7 @@ def _execute(spec):
             pca_components=pca_components,
             pca_whiten=pca_whiten,
             target_normalization=spec.target.normalization,
+            smooth_inverse=spec.target.smooth_inverse,
             compute_dtype=spec.execution.dtype,
             scoring=scoring,
             cv=cv,

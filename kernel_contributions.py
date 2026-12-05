@@ -27,6 +27,7 @@ def evaluate_kernel_contributions(
     pca_components=None,
     pca_whiten=False,
     target_normalization: str,
+    smooth_inverse: bool = False,
     compute_dtype,
     scoring,
     cv,
@@ -103,6 +104,7 @@ def evaluate_kernel_contributions(
             pca_components=pca_components,
             pca_whiten=pca_whiten,
             target_normalization=target_normalization,
+            smooth_inverse=smooth_inverse,
             compute_dtype=compute_dtype,
             scoring=scoring,
             cv=cv,
@@ -139,6 +141,7 @@ def evaluate_kernel_contributions(
             pca_components=pca_components,
             pca_whiten=pca_whiten,
             target_normalization=target_normalization,
+            smooth_inverse=smooth_inverse,
             compute_dtype=compute_dtype,
             scoring=scoring,
             cv=cv,
@@ -180,6 +183,7 @@ def _fit_component_subset(
     pca_components: list,
     pca_whiten: list[bool],
     target_normalization: str,
+    smooth_inverse: bool = False,
     compute_dtype,
     scoring,
     cv,
@@ -216,7 +220,7 @@ def _fit_component_subset(
             compute_dtype=compute_dtype,
             **nystrom_kwargs,
         ),
-        transformer=preprocess.make_target_preprocessor(target_normalization),
+        transformer=preprocess.make_target_preprocessor(target_normalization, smooth_inverse=smooth_inverse),
     )
 
     logger.warning(

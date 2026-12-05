@@ -75,7 +75,7 @@ class SavedExactModel:
             self.transforms.append(transform)
         self.input_widths = [block.shape[1] for block in self.train_blocks]
         self.train_blocks = [self.train_blocks[i] for i in self.blocks]
-        self.target_transform = make_target_preprocessor(spec.target.normalization)
+        self.target_transform = make_target_preprocessor(spec.target.normalization, smooth_inverse=spec.target.smooth_inverse)
         self.target_transform.fit(targets)
         self.coefficients = coef
         self.backend = backend

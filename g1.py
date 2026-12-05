@@ -151,7 +151,11 @@ def _inverse_and_slope(transformer, values):
         y = _inverse_transform_tensor_pytorch(transformer, values[:, None]).flatten()
         # Reciprocal derivative of the forward Yeo–Johnson map, including λ=0 and 2.
         exponent = (1. - float(transformer.lambdas_[0])) * y.sign()
-        return y, (1. + y.abs()).pow(exponent) * float(transformer._scaler.scale_[0])
+        slope = (1. + y.abs()).pow(exponent) * float(transformer._scaler.scale_[0])
+        if getattr(transformer, "smooth_inverse", False):
+            edge = values.clamp(float(transformer.z_min_[0]), float(transformer.z_max_[0]))
+            slope = slope * (1. - (values - edge).tanh().square())
+        return y, slope
     sd = float(transformer.scale_[0])
     return values * sd + float(transformer.mean_[0]), sd
 

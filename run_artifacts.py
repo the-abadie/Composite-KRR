@@ -56,6 +56,9 @@ def fitted_target_record(transformer):
             scale=transformer._scaler.scale_.tolist())
         if name == "BoundedYeoJohnsonTransformer":
             result["lambda_bounds"] = list(transformer.lambda_bounds)
+            if transformer.smooth_inverse:
+                result["smooth_inverse"] = dict(method="tanh", width_sd=1.,
+                    z_min=transformer.z_min_.tolist(), z_max=transformer.z_max_.tolist())
     elif name == "StandardScaler":
         result.update(mean=transformer.mean_.tolist(), scale=transformer.scale_.tolist())
     elif name in {"AsinhIQRTransformer", "SignedLogIQRTransformer"}:

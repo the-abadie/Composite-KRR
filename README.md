@@ -959,6 +959,16 @@ scoring use the same fitted transform and evaluate errors in the original units.
 Historical jobs/configs keep their explicit normalization; selecting this option
 requires a fresh model fit rather than replacing a trained model's inverse.
 
+For a smooth inverse, set `target.smooth_inverse = true` alongside
+`target.normalization = "yeojohnson_bounded_standard"` and
+`target.yeojohnson_bounds = [0.0, 2.0]`. The default is off. Each fit records
+the per-column minimum and maximum standardized training targets. For a model
+output z, let b be z clipped to that interval. Invert `b + tanh(z - b)` before
+restoring atom counts and elemental references. Predictions inside the interval
+are unchanged. Each tail extends at most one training standard deviation.
+CV uses fold-local limits and the analytic derivative `1 - tanh(z - b)^2`.
+The final fit records its limits under `target_transform.smooth_inverse`.
+
 Cached NumPy and Torch scoring support these transformations. Torch inverts them
 on-device during candidate batches, matching sklearn's inverse formulas.
 Nonfinite inverse predictions make a candidate ineligible; predictions are never

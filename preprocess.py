@@ -40,15 +40,38 @@ def _cube(x):
 class BoundedYeoJohnsonTransformer(PowerTransformer):
     """Yeo–Johnson training MLE on the closed interval [0, 2].
 
-    Bounds constrain the likelihood optimization, not predictions or labels.
+    The optional smooth inverse limits extrapolation in standardized space.
     Inherited fit/transform handling fits standardization after the power and
     preserves sklearn's constant-column and multi-target behavior.
     """
 
     lambda_bounds = (0.0, 2.0)
 
-    def __init__(self, *, standardize=True, copy=True):
+    def __init__(self, *, standardize=True, copy=True, smooth_inverse=False):
         super().__init__(method="yeo-johnson", standardize=standardize, copy=copy)
+        self.smooth_inverse = smooth_inverse
+
+    def fit(self, X, y=None):
+        if not self.smooth_inverse:
+            return super().fit(X, y)
+        self.fit_transform(X if self.copy else np.copy(X), y)
+        return self
+
+    def fit_transform(self, X, y=None):
+        if self.smooth_inverse and not self.standardize:
+            raise ValueError("Smooth inverse requires standardized targets.")
+        z = super().fit_transform(X, y)
+        if self.smooth_inverse:
+            self.z_min_ = np.nanmin(z, axis=0)
+            self.z_max_ = np.nanmax(z, axis=0)
+        return z
+
+    def inverse_transform(self, X):
+        if self.smooth_inverse:
+            check_is_fitted(self, ["z_min_", "z_max_"])
+            edge = np.clip(X, self.z_min_, self.z_max_)
+            X = edge + np.tanh(X - edge)
+        return super().inverse_transform(X)
 
     def _yeo_johnson_optimize(self, x):
         # sklearn's optimizer receives one training column at a time. Retain
@@ -194,7 +217,7 @@ def descriptor_preprocessing(descriptor):
     return descriptor.normalization
 
 
-def make_target_preprocessor(transform: str):
+def make_target_preprocessor(transform: str, *, smooth_inverse=False):
     if transform == "signed_sqrt_standard":
         return Pipeline([("signed_sqrt", FunctionTransformer(_signed_sqrt, inverse_func=_signed_square)),
                          ("scaler", StandardScaler())])
@@ -213,7 +236,7 @@ def make_target_preprocessor(transform: str):
             ("transform", make_target_preprocessor(transform.removeprefix("negate_"))),
         ])
     if transform == "yeojohnson_bounded_standard":
-        return BoundedYeoJohnsonTransformer(standardize=True)
+        return BoundedYeoJohnsonTransformer(standardize=True, smooth_inverse=smooth_inverse)
     if transform in {"boxcox_standard", "yeojohnson_standard"}:
         method = "box-cox" if transform == "boxcox_standard" else "yeo-johnson"
         return PowerTransformer(method=method, standardize=True)

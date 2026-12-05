@@ -727,6 +727,12 @@ def _inverse_transform_tensor_pytorch(transformer, values):
 def _inverse_power_transformer_pytorch(transformer, values):
     """Invert fitted power targets on-device using sklearn's inverse formulas."""
     torch = require_torch()
+    if getattr(transformer, "smooth_inverse", False):
+        if len(transformer.z_min_) == 1:
+            edge = values.clamp(float(transformer.z_min_[0]), float(transformer.z_max_[0]))
+        else:
+            edge = values.clamp(values.new_tensor(transformer.z_min_), values.new_tensor(transformer.z_max_))
+        values = edge + (values - edge).tanh()
     if transformer.standardize:
         values = _inverse_standard_scaler_pytorch(transformer._scaler, values)
         if values is None:
