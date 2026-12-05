@@ -8,6 +8,7 @@ from numpy.typing import ArrayLike, NDArray
 from class_CompositeKRR import KernelComponent
 from composite_krr.torch_runtime import resolve_torch as _resolve_torch
 from kernels import distance_spec_for_kernel, radial_torch
+from composite_krr.torch_distances import _euclidean_squared
 from composite_krr.task_kernel import fit_task_kernel, solve_task_kernel
 from kernel_mixing import mix_kernel_terms, resolve_kernel_products, validate_kernel_parameters
 from target_utils import as_target_array, as_target_matrix, maybe_squeeze_single_target
@@ -269,10 +270,4 @@ def _kernel_component_torch(X_left, X_right, *, component: KernelComponent, torc
 
 
 def _squared_euclidean_distance(X_left, X_right, *, torch):
-    left_norms = torch.sum(X_left * X_left, dim=1, keepdim=True)
-    right_norms = left_norms.T if X_left is X_right else torch.sum(X_right * X_right, dim=1)[None, :]
-    distances = X_left @ X_right.T
-    distances.mul_(-2.0)
-    distances.add_(left_norms)
-    distances.add_(right_norms)
-    return distances.clamp_(min=0.0)
+    return _euclidean_squared(X_left, X_right, 1024, torch)

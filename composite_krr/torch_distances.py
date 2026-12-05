@@ -10,10 +10,28 @@ def _euclidean_squared(X, Y, block_size, torch):
     if gram.requires_grad:
         return torch.clamp(xx[:, None] + yy[None, :] - 2.0 * gram, min=0.0)
     gram.mul_(-2.0)
-    slab = max(1, block_size)
+    # A small positive self-distance is amplified by fractional powers.
+    # Re-evaluate cancellation-prone pairs directly, with bounded scratch
+    # even for descriptors containing many repeated rows.
+    tol = 8 * torch.finfo(X.dtype).eps * X.shape[1]
+    slab = max(1, min(block_size, 2**21 // max(1, len(Y))))
+    batch = max(1, 2**20 // max(1, X.shape[1]))
     for start in range(0, len(X), slab):
         stop = start + slab
-        gram[start:stop].add_(xx[start:stop, None] + yy[None, :])
+        tile = gram[start:stop]
+        norms = xx[start:stop, None] + yy[None, :]
+        tile.add_(norms)
+        near = (tile <= norms.mul_(tol)) & (norms > 0)
+        if X is Y:
+            near[:, start:stop].fill_diagonal_(False)
+        rows, cols = near.nonzero(as_tuple=True)
+        for offset in range(0, len(rows), batch):
+            i = rows[offset:offset+batch]
+            j = cols[offset:offset+batch]
+            diff = X[start:stop].index_select(0, i) - Y.index_select(0, j)
+            tile[i, j] = diff.square_().sum(1)
+    if X is Y:
+        gram.fill_diagonal_(0)
     return gram.clamp_min_(0.0)
 
 

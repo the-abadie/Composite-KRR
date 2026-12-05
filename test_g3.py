@@ -53,7 +53,7 @@ class G3Tests(unittest.TestCase):
             self.assertEqual(actual, gamma)
             np.testing.assert_array_equal(values, expected)
 
-    def test_in_place_euclidean_matches_original_arithmetic(self):
+    def test_in_place_euclidean_preserves_arithmetic_except_identical_pairs(self):
         import torch
         from composite_krr.torch_distances import (
             pairwise_self_lp_distance_pytorch, pairwise_cross_lp_distance_pytorch,
@@ -62,6 +62,8 @@ class G3Tests(unittest.TestCase):
             x = torch.as_tensor(np.random.default_rng(12).normal(size=(35, 5)), device=device)
             for y in [x, x[:13]]:
                 ref = ((x*x).sum(1)[:, None] + (y*y).sum(1)[None, :] - 2.*(x @ y.T)).clamp_min(0.)
+                # Both y choices are prefixes of x, so matching rows are identical.
+                ref.fill_diagonal_(0.)
                 for squared in (True, False):
                     kwargs = dict(p=2, block_size=7, squared=squared, device=device, dtype=x.dtype)
                     expected = ref if squared else ref.sqrt()

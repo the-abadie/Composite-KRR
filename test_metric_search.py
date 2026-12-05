@@ -42,6 +42,23 @@ class MetricTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "Torch unavailable")
 class MetricTorchTests(unittest.TestCase):
+    def test_near_duplicate_and_exact_self_distances(self):
+        import torch
+        from composite_krr.torch_distances import _euclidean_squared
+        from torch_exact_krr import _squared_euclidean_distance
+        x = torch.tensor(np.random.default_rng(28).normal(size=(9, 600)))
+        x[3] = x[1] + 1e-13
+        x[6] = x[2]
+        x[7] = 0
+        ref = (x[1] - x[3]).square().sum()
+        for d in (_euclidean_squared(x, x, 2, torch),
+                  _squared_euclidean_distance(x, x, torch=torch),
+                  _euclidean_squared(x, x.clone(), 3, torch)):
+            self.assertTrue(torch.equal(d.diagonal(), torch.zeros_like(d.diagonal())))
+            self.assertEqual(d[6, 2], 0)
+            self.assertEqual(d[1, 3], ref)
+            torch.linalg.cholesky(torch.exp(-d.sqrt()) + 1e-9 * torch.eye(len(x)))
+
     def test_gradients_and_profiles(self):
         import torch
         from g1 import evaluate
@@ -53,13 +70,15 @@ class MetricTorchTests(unittest.TestCase):
         x[1] = x[0]
         y = rng.normal(size=(23, 1))
         scaler = StandardScaler().fit(y[:15])
-        names = ["power:1.6", "l1:matern32", "cosine:exponential", "w1_2:rational_quadratic"]
+        names = ["power:1.6", "l1:matern32", "cosine:exponential", "w1_2:rational_quadratic",
+                 "mahalanobis:power:1.3"]
         ds = [torch.tensor(cdist(x,x[:15],m)) for m in ("sqeuclidean","cityblock")]*2
+        ds.append(ds[0] * 1.7)
         fold = TorchFoldDistanceCache(0, [pack_distances(d[:15], 4) for d in ds],
             [d[15:] for d in ds], torch.tensor(scaler.transform(y[:15])), y[15:], torch.tensor(y[15:]), scaler)
-        cache = TorchDistanceCache([fold], list("abcd"), names, ["none"]*4, [None]*4, [False]*4,
+        cache = TorchDistanceCache([fold], list("abcde"), names, ["none"]*5, [None]*5, [False]*5,
                                    torch.device("cpu"), torch.float64)
-        p = np.r_[np.log([.1,.2,.4,.3,.1]),1.6,.1,.2,.4,.3]
+        p = np.r_[np.log([.1,.2,.4,.3,.1,.6]),1.6,1.3,.1,.2,.2,.3,.2]
         vectors = []
         _, _, grad = evaluate(cache,p,adjoints=vectors)
         np.testing.assert_allclose(deferred_gradient(cache,p,vectors), grad, atol=1e-10)
@@ -72,7 +91,7 @@ class MetricTorchTests(unittest.TestCase):
             np.testing.assert_allclose(radial_torch(t, .4, name, out=t), radial_numpy(ds[0].numpy(), .4, name))
 
     def test_end_to_end(self):
-        for strategy in ("m1", "m2", "m3"):
+        for strategy in ("m1", "m2", "m3", "m4a", "m4c"):
             with self.subTest(strategy=strategy), TemporaryDirectory() as directory:
                 root = Path(directory)
                 x = np.random.default_rng(7).lognormal(size=(45, 4))
@@ -87,17 +106,44 @@ class MetricTorchTests(unittest.TestCase):
                     split=dict(mode='random', n_train=36, n_folds=3),
                     search=dict(paired_optimizer='g4h20', g4_budget=dict(starts=2, initial_evaluations=12,
                         cycles=2, cycle_evaluations=16, metric_strategy=strategy,
-                        wasserstein_channels={'x':2} if strategy=='m3' else {})),
+                        wasserstein_channels={'x':2} if strategy in ('m3','m4c') else {})),
                     execution=dict(backend='pytorch', n_jobs=1, torch=dict(device='cpu'),
                                    distance_cache=dict(n_jobs=1, storage='device_packed')),
                     reporting=dict(kernel_alignment=dict(enabled=True, include_target=True)),
                     output=dict(directory=str(out)), verbosity=0))
-                run(cfg)
+                if strategy == 'm4a':
+                    from unittest.mock import patch
+                    import torch
+                    chol = torch.linalg.cholesky
+                    calls = 0
+                    def fail_twice(matrix):
+                        nonlocal calls
+                        calls += 1
+                        if calls in (2, 291):
+                            raise torch.linalg.LinAlgError("test failure")
+                        return chol(matrix)
+                    with patch("torch.linalg.cholesky", side_effect=fail_twice):
+                        run(cfg)
+                else:
+                    run(cfg)
                 events = [json.loads(line) for line in (out/'search_history.jsonl').read_text().splitlines()]
                 screens = [e for e in events if e['event']=='g3_screen']
                 self.assertTrue(screens and all(e['extra_metrics']<=3 for e in screens))
                 names = {r[2] for r in screens[0]['directions']}
-                if strategy == 'm3':
+                if strategy in ('m4a', 'm4c'):
+                    self.assertIn('mahalanobis:power:2.0', names)
+                    self.assertIn('mahalanobis:matern32', names)
+                    self.assertNotIn('l1:matern32', names)
+                    for family in ('cosine:rbf','w1_2:rbf'):
+                        self.assertEqual(family in names, strategy=='m4c')
+                    if strategy == 'm4a':
+                        rejected = [e for e in events if e['event']=='g4_rejected']
+                        self.assertEqual([e['method'] for e in rejected], ['sobol','adam'])
+                        self.assertEqual(rejected[0]['fold'], 1)
+                        end = next(e for e in events if e['event']=='g4_end')
+                        self.assertEqual(end['objective_evaluations'],
+                                         sum(e['event']=='trial' for e in events)+end['screens']+2)
+                elif strategy == 'm3':
                     for metric in ('mahalanobis','cosine','w1_2'):
                         self.assertIn(metric+':rbf',names)
                 elif strategy == 'm2':

@@ -16,11 +16,11 @@ RADIALS = ("rbf", "matern32", "matern52", "rational_quadratic", "exponential")
 def decode(name):
     if name == "laplacian":
         return "l1", "rbf", None
-    if name.startswith("power:"):
-        power = float(name.split(":")[1])
+    if name.startswith(("power:", "mahalanobis:power:")):
+        power = float(name.rsplit(":", 1)[1])
         if not 1 <= power <= 2:
             raise ValueError("Euclidean power must lie in [1, 2].")
-        return "l2", "power", power
+        return ("mahalanobis" if name.startswith("mahalanobis:") else "l2"), "power", power
     metric, sep, radial = name.partition(":")
     if not sep:
         metric, radial = "l2", name
@@ -51,7 +51,7 @@ def families_for(metric):
 
 
 def powers(families):
-    return [decode(f)[2] for f in families if f.startswith("power:")]
+    return [decode(f)[2] for f in families if decode(f)[1] == "power"]
 
 
 def at_point(cache, x):
@@ -60,7 +60,7 @@ def at_point(cache, x):
     if len(x) == 2*n + 1:
         return cache
     it = iter(x[n+1:-n])
-    names = [f"power:{float(next(it))}" if f.startswith("power:") else f
+    names = [f"{f.rsplit(':', 1)[0]}:{float(next(it))}" if decode(f)[1] == "power" else f
              for f in cache.kernel_types]
     return replace(cache, kernel_types=names)
 

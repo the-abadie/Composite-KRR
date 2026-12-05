@@ -56,6 +56,17 @@ def _candidates(families, gamma, bounds):
 
 
 def _groups(strategy, base, i, channels):
+    if strategy in ("m4a", "m4c"):
+        yield "l1", ["laplacian"]
+        for metric in ("l2", "mahalanobis"):
+            prefix = "" if metric == "l2" else metric + ":"
+            yield metric, [prefix + f for f in ("power:2.0", "matern32", "matern52", "rational_quadratic")]
+        if strategy == "m4c":
+            yield "cosine", list(families_for("cosine"))
+            if i in channels:
+                metric = f"w1_{channels[i]}"
+                yield metric, list(families_for(metric))
+        return
     if strategy not in ("m2", "m3"):
         # Preserve the historical family ordering and sharing of bandwidths.
         for alternate in (False, True):
@@ -127,7 +138,8 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
         for metric, names in _groups(strategy, base, i, channels or {}):
             key = i, metric
             families = [f for f in names if (i, f) not in active and not (
-                f.startswith("power:") and any(b == i and a.startswith("power:") for b, a in active))]
+                decode(f)[1] == "power" and any(
+                    b == i and decode(a)[:2] == (metric, "power") for b, a in active))]
             if not families:
                 continue
             alternate = metric != metric_of(base.kernel_types[i])
@@ -140,7 +152,10 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
                 gamma = centers[i]
                 if peers:
                     _, gamma, peer = max(peers)
-                    if decode(peer)[1] == "exponential":
+                    if strategy in ("m4a", "m4c") and decode(peer)[1] == "power":
+                        # Preserve the e^-1 radius when screening a sibling profile.
+                        gamma = float(np.clip(gamma**(2 / decode(peer)[2]), *legal[i]))
+                    elif decode(peer)[1] == "exponential":
                         gamma = float(np.clip(gamma**2, *legal[i]))
                 candidates = _candidates(families, gamma, legal[i])
                 values = slopes(source, index, candidates, vectors, baseline)

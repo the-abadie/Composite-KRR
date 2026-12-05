@@ -456,7 +456,7 @@ existing budget. Omitting the strategy preserves the historical search.
 ```json
 {
   "starts": 3, "initial_evaluations": 160, "cycles": 4, "cycle_evaluations": 200,
-  "metric_strategy": "m3",
+  "metric_strategy": "m4c",
   "wasserstein_channels": {"block1": 1, "block2": 1, "block3": 1, "block4": 2}
 }
 ```
@@ -473,7 +473,18 @@ existing budget. Omitting the strategy preserves the historical search.
   descriptors with nonnegative, equally spaced bins in `wasserstein_channels`.
   Each contiguous channel is normalized independently. Distances sum the L1
   differences of survival functions in bin units. An empty channel places
-  unit mass one bin before the grid. Omit this mapping for M1 and M2.
+  unit mass one bin before the grid. Omit this mapping for M1, M2 and M4a.
+* `m4a` learns independent powers in [1, 2] for Euclidean and shrinkage
+  Mahalanobis terms. Both distances also support Matérn 3/2, Matérn 5/2
+  and rational quadratic. Only Laplacian uses L1.
+* `m4c` extends M4a with M3's cosine chord and eligible Wasserstein
+  candidates. Both M4 strategies require standard scaling without PCA.
+
+Torch distance caches and exact refits recompute cancellation-prone Euclidean
+distances by direct subtraction and set self-distances to zero. A failed CV
+Cholesky factorization consumes one G4 evaluation and produces a
+`g4_rejected` event. The search can continue with valid candidates.
+Final refit failures still stop the run.
 
 The screen shares distances across radial profiles, retains at most three
 additional block/metric caches and caps the mixture at 16 terms. The budget

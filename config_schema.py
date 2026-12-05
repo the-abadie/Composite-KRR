@@ -224,7 +224,7 @@ class FamilySchedule(ConfigModel):
 
 
 class G4Budget(ConfigModel):
-    metric_strategy: Literal["m1", "m2", "m3"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    metric_strategy: Literal["m1", "m2", "m3", "m4a", "m4c"] | None = Field(default=None, exclude_if=lambda v: v is None)
     wasserstein_channels: dict[Text, PositiveInt] = Field(default_factory=dict, exclude_if=lambda v: not v)
     alternative_restart: bool = Field(default=False, exclude_if=lambda v: not v,
         description="Replace the first repeated expansion start with one seeded perturbation, then stop on repetition.")
@@ -389,12 +389,12 @@ class RunConfig(ConfigModel):
             budget = self.search.g4_budget
             if budget.metric_strategy and self.search.paired_optimizer != "g4h20":
                 raise ValueError("Metric strategies require g4h20.")
-            if budget.wasserstein_channels and (budget.metric_strategy != "m3" or
+            if budget.wasserstein_channels and (budget.metric_strategy not in ("m3", "m4c") or
                     not set(budget.wasserstein_channels) <= {d.id for d in self.descriptors}):
-                raise ValueError("Wasserstein channels require M3 and known descriptor IDs.")
-            if budget.metric_strategy == "m3" and any(
+                raise ValueError("Wasserstein channels require M3 or M4c and known descriptor IDs.")
+            if budget.metric_strategy in ("m3", "m4a", "m4c") and any(
                     d.normalization != "standard" or d.pca_components is not None for d in self.descriptors):
-                raise ValueError("M3 requires standard descriptor preprocessing without PCA.")
+                raise ValueError("Mahalanobis requires standard descriptor preprocessing without PCA.")
         if self.search.paired_optimizer in ("g4rescue", "g4h20") and self.search.g4_budget.alternative_restart:
             raise ValueError("H-rescue and H20 have their own duplicate policies. Disable alternative_restart.")
         if self.search.paired_optimizer:

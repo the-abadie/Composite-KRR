@@ -178,6 +178,13 @@ def _inverse_and_slope(transformer, values):
     return values * sd + float(transformer.mean_[0]), sd
 
 
+class FoldCholeskyError(ArithmeticError):
+    """A specific CV candidate failed to factor on one training fold."""
+    def __init__(self, fold, message):
+        super().__init__(message)
+        self.fold = fold
+
+
 def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None, *, defer_gradient=False, profile=None):
     """Coordinates are log(alpha), log(gammas), then simplex weights."""
     torch = require_torch()
@@ -217,7 +224,10 @@ def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None, *, defer_gra
                 train = assemble(fold.train_distances)
                 train.diagonal().add_(alpha)
             with profile.phase('cholesky') if profile else nullcontext():
-                factor = torch.linalg.cholesky(train)
+                try:
+                    factor = torch.linalg.cholesky(train)
+                except torch.linalg.LinAlgError as exc:
+                    raise FoldCholeskyError(i, str(exc)) from exc
             del train
             with profile.phase('primal_solve') if profile else nullcontext():
                 c = torch.cholesky_solve(fold.y_train_transformed.reshape(-1, 1), factor).flatten()

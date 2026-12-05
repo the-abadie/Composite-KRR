@@ -9,7 +9,7 @@ from scipy.optimize import minimize
 from scipy.stats import qmc
 
 from composite_krr.torch_runtime import require_torch
-from g1 import _contract, _fold_scale, _starts, evaluate
+from g1 import FoldCholeskyError, _contract, _fold_scale, _starts, evaluate
 from g3 import expand
 from postprocess import attach_random_search_history
 
@@ -134,7 +134,13 @@ class Local:
                                           self.method, self.vectors)
             self.last, self.loss, self.grad = x, loss/self.scale, None
             self.evals += 1
-            if mae < self.best_mae:
+            if not np.isfinite(mae):
+                # Give the line search a finite penalty pointing back to a
+                # valid iterate. No fake scores or partial adjoints enter CV.
+                delta = x - self.best_x
+                self.loss = 1e6 + delta @ delta
+                self.grad = 2 * delta
+            elif mae < self.best_mae:
                 self.best_x, self.best_mae = x.copy(), mae
         return self.loss
 
@@ -218,7 +224,7 @@ class Search:
         self.journal, self.clock = journal, clock
         self.profile = getattr(clock, 'profile', None)
         self.smoothing = [1e-4*_fold_scale(f) for f in base.folds]
-        self.gradients = self.screens = 0
+        self.gradients = self.screens = self.rejected = 0
         self.best = SimpleNamespace(stage_name=clock.arm.upper(), best_score_=-np.inf,
                                     cv_results_=dict(params=[], mean_test_score=[], std_test_score=[]))
         self.stage = journal.stage(self.best.stage_name, requested_trials=None,
@@ -231,7 +237,7 @@ class Search:
 
     def counts(self):
         return dict(elapsed_seconds=perf_counter()-self.clock.started,
-                    objective_evaluations=self.stage.n_trials+self.screens,
+                    objective_evaluations=self.stage.n_trials+self.screens+self.rejected,
                     gradient_evaluations=self.gradients, screens=self.screens)
 
     def event(self, event, **kwargs):
@@ -239,12 +245,20 @@ class Search:
 
     def trial(self, cache, blocks, x, branch, cycle, method, vectors=None):
         cache = at_point(cache, x)
-        errors, loss, _ = evaluate(cache, x, gradient=vectors is not None, epsilons=self.smoothing,
-                                   adjoints=vectors, defer_gradient=vectors is not None, profile=self.profile)
         n = len(blocks)
         params = dict(alpha=float(np.exp(x[0])), gammas=np.exp(x[1:n+1]).tolist(),
                       kernel_weights=x[-n:].tolist(), kernel_types=list(cache.kernel_types),
                       kernel_blocks=list(blocks))
+        try:
+            errors, loss, _ = evaluate(cache, x, gradient=vectors is not None, epsilons=self.smoothing,
+                                       adjoints=vectors, defer_gradient=vectors is not None, profile=self.profile)
+        except FoldCholeskyError as exc:
+            self.rejected += 1
+            if vectors is not None:
+                vectors.clear()
+            self.event('g4_rejected', branch=int(branch), cycle=cycle, method=method,
+                       fold=exc.fold, params=params, reason=str(exc))
+            return np.inf, np.inf
         counts = self.counts()
         counts['objective_evaluations'] += 1
         self.stage.trial(params, -errors, branch=int(branch), cycle=cycle, method=method,
@@ -273,7 +287,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     points = np.column_stack((lo + (hi-lo)*sobol[:, :n+1], weights / weights.sum(1)[:, None]))
     strategy = getattr(budget, "metric_strategy", None)
     span = np.r_[hi-lo, np.ones(n)]
-    if strategy == "m1":
+    if strategy in ("m1", "m4a", "m4c"):
         from dataclasses import replace
         cache = replace(cache, kernel_types=["power:2.0" if f == "rbf" else f for f in cache.kernel_types])
         # Identical Sobol starts to H20. Release p during gradient refinement.
@@ -281,7 +295,10 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         points = np.column_stack((points[:, :n+1], exponents, points[:, n+1:]))
         span = np.r_[span, np.ones(exponents.shape[1])]
     scores = [search.trial(cache, blocks, x, i, 0, 'sobol')[0] for i, x in enumerate(points)]
-    selected = _starts(points, scores, span)[:budget.starts]
+    valid = np.flatnonzero(np.isfinite(scores))
+    if len(valid) < budget.starts:
+        raise FloatingPointError("Too few valid Sobol candidates for the requested starts.")
+    selected = [int(valid[i]) for i in _starts(points[valid], np.asarray(scores)[valid], span)[:budget.starts]]
     search.event('g4_starts', selected=selected)
     for i in selected:
         Local(search, cache, blocks, points[i], int(i), 0, budget.initial_evaluations).run(points[i])
@@ -309,7 +326,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
             search.screens += 1
             search.gradients += 1
             bounds = search.bounds(diag['blocks'])
-            if strategy == "m1" and diag["n_powers"]:
+            if diag.get("n_powers"):
                 bounds = np.vstack((bounds, [[1., 2.]] * diag["n_powers"]))
             pg = residual(diag['point'], diag['gradient']/scale, bounds)
             slope = None if diag['min_slope'] is None else diag['min_slope']/scale
