@@ -218,9 +218,17 @@ class FamilySchedule(ConfigModel):
         return dense
 
 
+class G4Budget(ConfigModel):
+    starts: Annotated[StrictInt, Field(ge=2, le=8)] = 3
+    initial_evaluations: Annotated[StrictInt, Field(ge=2)] = 160
+    cycles: Annotated[StrictInt, Field(ge=2)] = 4
+    cycle_evaluations: Annotated[StrictInt, Field(ge=2)] = 200
+
+
 class SearchConfig(ConfigModel):
-    paired_optimizer: Literal["control", "g1", "g1_adaptive", "g2", "g25", "g3"] | None = Field(default=None, exclude_if=lambda v: v is None,
-        description="Time the usual search or run gradient refinement against a sibling control on the same device.")
+    g4_budget: G4Budget | None = Field(default=None, exclude_if=lambda v: v is None)
+    paired_optimizer: Literal["control", "g1", "g1_adaptive", "g2", "g25", "g3", "g4s"] | None = Field(default=None, exclude_if=lambda v: v is None,
+        description="G4 requires g4_budget. Earlier gradient arms use the sibling control time on the same device.")
     seed: Seed | None = Field(default=None, description="Optimizer seed; null inherits the run/split seed.")
     history_batch_size: PositiveInt = Field(default=32, description="Maximum cached candidates per durable history checkpoint; rounded up to the GPU candidate batch size.")
     gamma_prior_decades: PositiveFloat = 2.5
@@ -360,9 +368,12 @@ class RunConfig(ConfigModel):
         if (self.reporting.kernel_contributions and contribution_trials is not None
                 and 0 < contribution_trials < self.search.bayesian.rounds):
             raise ValueError("Contribution Bayesian trial cap must cover the configured number of rounds, or be zero.")
+        g4 = (self.search.paired_optimizer or "").startswith("g4")
+        if g4 != (self.search.g4_budget is not None):
+            raise ValueError("Specify search.g4_budget exactly for G4 searches.")
         if self.search.paired_optimizer:
-            if self.search.paired_optimizer == "g3" and len(self.descriptors) > 16:
-                raise ValueError("G3 supports at most 16 initial descriptors.")
+            if (g4 or self.search.paired_optimizer == "g3") and len(self.descriptors) > 16:
+                raise ValueError("G3/G4 support at most 16 initial descriptors.")
             cache = self.execution.distance_cache
             if (self.execution.backend != "pytorch" or self.execution.dtype != "float64"
                     or not cache.enabled or cache.storage == "host" or cache.dtype == "float32"

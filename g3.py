@@ -44,7 +44,7 @@ def slopes(source, index, candidates, vectors, baseline):
     return result
 
 
-def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, epsilons):
+def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, epsilons, *, diagnostics=None):
     """Prune zeroes, rank inactive families with one shared adjoint per fold and admit up to four."""
     from g1 import evaluate
     entries = list(zip(params[prefix+"kernel_blocks"], params[prefix+"kernel_types"],
@@ -66,6 +66,8 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
     vectors = []
     x = point()
     _, _, gradient = evaluate(current(), x, epsilons=epsilons, adjoints=vectors)
+    if diagnostics is not None:
+        diagnostics.update(point=x, gradient=gradient, blocks=[r[0] for r in live])
     baseline = gradient[-len(live):] @ x[-len(live):]
     centers = _gamma_centers_from_distance_cache(base, legal)
     ranked = []
@@ -101,6 +103,9 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
             extras[i] = build(i, family)
         live.append((i, family, gamma, 0.))
         added.append((i, family))
+    if diagnostics is not None:
+        diagnostics.update(min_slope=min((s for s, *_ in ranked), default=None), added=len(added),
+                           capacity=len(active) >= MAX_TERMS)
     journal.append(dict(event="g3_screen", cycle=cycle, pruned=len(entries)-len(active),
                         directions=ranked, added=added, extra_metrics=len(extras)))
     return current(), [i for i, _, _, _ in live], point()

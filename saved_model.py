@@ -36,8 +36,9 @@ class SavedExactModel:
         if coef.shape != targets.shape or not np.isfinite(coef).all():
             raise ValueError("Invalid saved coefficients")
         names = [d.id for d in spec.descriptors]
-        if spec.search.paired_optimizer == "g3" and kernel_blocks is None:
-            raise ValueError("Pass the fitted regressor__kernel_blocks for G3.")
+        mixture = spec.search.paired_optimizer == "g3" or (spec.search.paired_optimizer or "").startswith("g4")
+        if mixture and kernel_blocks is None:
+            raise ValueError("Pass the fitted regressor__kernel_blocks for G3/G4.")
         self.blocks = term_blocks(kernel_blocks, len(names))
         if kernel_blocks is not None and spec.kernel_products:
             raise ValueError("Term mappings require additive kernels.")
@@ -54,7 +55,7 @@ class SavedExactModel:
         # runner.py always uses normalize_kernel_weights=True.
         weights = weights / weights.sum()
         if kernel_types is None:
-            if spec.search.kernel_family_cv or spec.search.paired_optimizer in ("g2", "g25", "g3"):
+            if mixture or spec.search.kernel_family_cv or spec.search.paired_optimizer in ("g2", "g25"):
                 raise ValueError("Pass the fitted regressor__kernel_types from run_metrics.json for kernel-family CV.")
             kernel_types = [d.kernel for d in spec.descriptors]
         components = [KernelComponent(name, float(g), float(w), family)

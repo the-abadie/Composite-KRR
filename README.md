@@ -384,6 +384,36 @@ repeated) and `regressor__kernel_types` from the winning parameters to
 and weights follow this term order. Supply input descriptors in their
 original configuration order.
 
+**G4 convergence searches.** Use an output ending in `g4s/seed_1` for
+SLSQP. Set these two fields together under `search`. No sibling run is needed.
+
+```json
+{
+  "paired_optimizer": "g4s",
+  "g4_budget": {"starts": 3, "initial_evaluations": 160, "cycles": 4, "cycle_evaluations": 200}
+}
+```
+
+G4 scores 96 seeded Sobol points, refines 2–8 diverse starts independently,
+then reopens the best exact CV solution for each G3-style mixture expansion.
+Each local call ends on solver termination or its evaluation ceiling. Line
+searches reuse fold vectors and defer gradient contractions until requested.
+The example allows 1,381 five-fold objective evaluations including the final
+diagnostic screen. No other search trial settings determine this budget.
+
+At the start of each cycle and after the last one, divide the smoothed
+gradient and screened directional derivatives by the incumbent CV MAE
+(floor 1e-15). Check the infinity norm of the feasible unit gradient step in
+log parameters and simplex weights (at most 1e-4), the lowest screened
+relative slope (at least -1e-4), and the previous two fractional reductions
+in best exact CV MAE (both below 0.001). Missing directions at capacity
+cannot certify convergence. These are local diagnostics at sampled bandwidths.
+The history records `g4_check`, `g4_local_end`, `g4_gradient`, and `g4_end`
+with search seconds, cumulative evaluations and stop reasons. Each screen
+counts as one objective and gradient evaluation. A trial records counters
+before its optional subsequent Jacobian. The final screen makes no further
+fit. Compare time to accuracy using only exact inner-CV trials.
+
 For all arms, use standard scaling without a readout, or an extensive
 readout with `target.normalization = "yeojohnson_bounded_standard"` and
 `target.yeojohnson_bounds = [0.0, 2.0]`. The latter differentiates through

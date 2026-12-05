@@ -1,0 +1,209 @@
+"""Convergence diagnostics and evaluation-limited multistart mixture search."""
+from time import perf_counter
+from types import SimpleNamespace
+
+import numpy as np
+from scipy.optimize import minimize
+from scipy.stats import qmc
+
+from composite_krr.torch_runtime import require_torch
+from g1 import _contract, _fold_scale, _starts, evaluate
+from g3 import expand
+from postprocess import attach_random_search_history
+
+PG_TOL = 1e-4
+SLOPE_TOL = 1e-4
+GAIN_TOL = 1e-3
+
+
+def simplex(w):
+    """Euclidean projection onto the nonnegative unit simplex."""
+    ordered = np.sort(w)[::-1]
+    shifts = (ordered.cumsum() - 1.) / np.arange(1, len(w)+1)
+    return np.maximum(w - shifts[np.flatnonzero(ordered > shifts)[-1]], 0.)
+
+
+def project(x, bounds):
+    k = len(bounds)
+    return np.r_[np.clip(x[:k], *bounds.T), simplex(x[k:])]
+
+
+def residual(x, grad, bounds):
+    return float(np.max(np.abs(x - project(x - grad, bounds))))
+
+
+def converged(pg, slope, gains):
+    return (pg <= PG_TOL and slope is not None and slope >= -SLOPE_TOL
+            and len(gains) >= 2 and max(gains[-2:]) < GAIN_TOL)
+
+
+def deferred_gradient(cache, x, vectors):
+    """Contract cached adjoints only when a line search actually requests the Jacobian."""
+    torch = require_torch()
+    with torch.no_grad():
+        n = cache.n_components
+        params = vectors[0][0].new_tensor(x)
+        alpha, gamma, weights = params[0].exp(), params[1:n+1].exp(), params[n+1:]
+        rows = []
+        for fold, (c, g, v) in zip(cache.folds, vectors, strict=True):
+            args = (gamma, weights, cache.kernel_types)
+            d = _contract(fold.validation_train_distances, g, c, *args)
+            d -= _contract(fold.train_distances, v, c, *args)
+            rows.append(torch.cat(((-alpha * v.dot(c)).reshape(1), d)))
+        grad = torch.stack(rows).mean(dim=0).cpu().numpy()
+    if not np.isfinite(grad).all():
+        raise FloatingPointError("Nonfinite G4 gradient")
+    return grad
+
+
+class Limit(Exception):
+    pass
+
+
+class Local:
+    """One local search. Keep only the latest fold vectors, never dense factors."""
+    def __init__(self, search, cache, blocks, point, branch, cycle, limit):
+        self.search, self.cache, self.blocks = search, cache, blocks
+        self.bounds = search.bounds(blocks)
+        self.branch, self.cycle, self.limit = branch, cycle, limit
+        self.scale = max(-search.best.best_score_, 1e-15)
+        self.best_x, self.best_mae = point.copy(), np.inf
+        self.last = self.grad = None
+        self.evals = self.grads = 0
+        self.method = 'slsqp'
+
+    def value(self, x):
+        x = project(x, self.bounds)
+        if self.last is None or not np.array_equal(x, self.last):
+            if self.evals >= self.limit:
+                raise Limit
+            self.vectors = []
+            mae, loss = self.search.trial(self.cache, self.blocks, x, self.branch, self.cycle,
+                                          self.method, self.vectors)
+            self.last, self.loss, self.grad = x, loss/self.scale, None
+            self.evals += 1
+            if mae < self.best_mae:
+                self.best_x, self.best_mae = x.copy(), mae
+        return self.loss
+
+    def jac(self, x):
+        self.value(x)
+        if self.grad is None:
+            self.grad = deferred_gradient(self.cache, self.last, self.vectors)/self.scale
+            self.grads += 1
+            self.search.gradients += 1
+            self.search.event('g4_gradient', trial=self.search.stage.n_trials, method=self.method,
+                              projected_inf=residual(self.last, self.grad, self.bounds))
+        return self.grad.copy()
+
+    def slsqp(self, point):
+        k = len(self.bounds)
+        jac = np.r_[np.zeros(k), np.ones(len(point)-k)]
+        constraint = dict(type="eq", fun=lambda z: z[k:].sum()-1., jac=lambda z: jac)
+        result = minimize(self.value, point, jac=self.jac, method="SLSQP",
+                          bounds=[*self.bounds, *([(0., 1.)]*(len(point)-k))],
+                          constraints=constraint, options={"ftol": 1e-9, "maxiter": self.limit})
+        return str(result.message)
+
+    def run(self, point):
+        try:
+            reason = self.slsqp(point)
+        except Limit:
+            reason = 'evaluation_limit'
+        self.search.event('g4_local_end', branch=self.branch, cycle=self.cycle,
+                          method=self.method, reason=reason, evaluations=self.evals,
+                          gradients=self.grads, best_mae=self.best_mae)
+
+
+class Search:
+    def __init__(self, base, alpha_bounds, prior, legal, prefix, journal, clock):
+        self.alpha_bounds, self.legal, self.prefix = alpha_bounds, legal, prefix
+        self.journal, self.clock = journal, clock
+        self.smoothing = [1e-4*_fold_scale(f) for f in base.folds]
+        self.gradients = self.screens = 0
+        self.best = SimpleNamespace(stage_name=clock.arm.upper(), best_score_=-np.inf,
+                                    cv_results_=dict(params=[], mean_test_score=[], std_test_score=[]))
+        self.stage = journal.stage(self.best.stage_name, requested_trials=None,
+                                   bounds=dict(alpha=alpha_bounds, gamma=legal, prior=prior))
+        self.event('g4_start', limits=clock.limits.model_dump(), smoothing=self.smoothing,
+                   projected_tol=PG_TOL, slope_tol=SLOPE_TOL, gain_tol=GAIN_TOL)
+
+    def bounds(self, blocks):
+        return np.log([self.alpha_bounds, *(self.legal[i] for i in blocks)])
+
+    def counts(self):
+        return dict(elapsed_seconds=perf_counter()-self.clock.started,
+                    objective_evaluations=self.stage.n_trials+self.screens,
+                    gradient_evaluations=self.gradients, screens=self.screens)
+
+    def event(self, event, **kwargs):
+        self.journal.append(dict(event=event, **self.counts(), **kwargs))
+
+    def trial(self, cache, blocks, x, branch, cycle, method, vectors=None):
+        errors, loss, _ = evaluate(cache, x, gradient=vectors is not None, epsilons=self.smoothing,
+                                   adjoints=vectors, defer_gradient=vectors is not None)
+        n = len(blocks)
+        params = dict(alpha=float(np.exp(x[0])), gammas=np.exp(x[1:n+1]).tolist(),
+                      kernel_weights=x[n+1:].tolist(), kernel_types=list(cache.kernel_types),
+                      kernel_blocks=list(blocks))
+        counts = self.counts()
+        counts['objective_evaluations'] += 1
+        self.stage.trial(params, -errors, branch=int(branch), cycle=cycle, method=method,
+                         smooth_loss=loss, **counts)
+        full = {self.prefix+k: v for k, v in params.items()}
+        score = -float(errors.mean())
+        history = self.best.cv_results_
+        history['params'].append(full)
+        history['mean_test_score'].append(score)
+        history['std_test_score'].append(float(errors.std()))
+        if score > self.best.best_score_:
+            self.best.best_score_, self.best.best_params_, self.best.best_split_scores_ = score, full, -errors
+            self.lead = int(branch)
+        return -score, loss
+
+
+def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *, build_alternate=None):
+    search = Search(cache, alpha_bounds, prior, legal, prefix, journal, clock)
+    budget = clock.limits
+    n = cache.n_components
+    blocks = list(range(n))
+    lo, hi = np.log([alpha_bounds, *prior]).T
+    sobol = qmc.Sobol(2*n+1, scramble=True, seed=seed).random_base2(7)[:96]
+    weights = -np.log(np.maximum(sobol[:, n+1:], 1e-15))
+    weights[::4] = 1.
+    points = np.column_stack((lo + (hi-lo)*sobol[:, :n+1], weights / weights.sum(1)[:, None]))
+    scores = [search.trial(cache, blocks, x, i, 0, 'sobol')[0] for i, x in enumerate(points)]
+    selected = _starts(points, scores, np.r_[hi-lo, np.ones(n)])[:budget.starts]
+    search.event('g4_starts', selected=selected)
+    for i in selected:
+        Local(search, cache, blocks, points[i], int(i), 0, budget.initial_evaluations).run(points[i])
+
+    extras, gains = {}, []
+    reason = 'cycle_limit'
+    for cycle in range(1, budget.cycles+2):
+        before = -search.best.best_score_
+        scale = max(before, 1e-15)
+        diag = {}
+        mix, blocks, x = expand(cache, extras, search.best.best_params_, prefix, legal,
+                                build_alternate, lambda: False, journal, cycle, search.smoothing,
+                                diagnostics=diag)
+        search.screens += 1
+        search.gradients += 1
+        pg = residual(diag['point'], diag['gradient']/scale, search.bounds(diag['blocks']))
+        slope = None if diag['min_slope'] is None else diag['min_slope']/scale
+        passed = converged(pg, slope, gains)
+        search.event('g4_check', cycle=cycle, projected_inf=pg, min_relative_slope=slope,
+                     gains=gains, converged=passed, capacity=diag['capacity'], added=diag['added'])
+        if passed:
+            reason = 'converged'
+            break
+        if cycle > budget.cycles:
+            break
+        Local(search, mix, blocks, x, search.lead, cycle, budget.cycle_evaluations).run(x)
+        del mix
+        gains.append((before+search.best.best_score_)/scale)
+        search.event('g4_cycle_end', cycle=cycle, gain=gains[-1], best_mae=-search.best.best_score_)
+    search.event('g4_end', reason=reason, gains=gains)
+    search.stage.finish(stop_reason=reason)
+    attach_random_search_history(search.best, scoring='neg_mean_absolute_error')
+    return search.best

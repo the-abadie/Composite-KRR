@@ -741,7 +741,7 @@ def staged_random_search_cv(
         if search_clock is not None:
             search_clock.start(scoring_distance_cache)
         build_alternate = None
-        if kernel_family_cv or (search_clock is not None and search_clock.arm in ("g2", "g25", "g3")):
+        if kernel_family_cv or (search_clock is not None and search_clock.arm not in ("control", "g1", "g1_adaptive")):
             from sklearn.model_selection import check_cv
             # Reuse the actual ordered folds, including for stateful splitters.
             frozen_cv = check_cv([(fold.train_indices, fold.validation_indices)
@@ -771,7 +771,10 @@ def staged_random_search_cv(
 
         if search_clock is not None:
             if search_clock.arm != "control":
-                from g1 import optimize
+                if search_clock.arm.startswith("g4"):
+                    from g4 import optimize
+                else:
+                    from g1 import optimize
                 start = stage_clock()
                 # Transfer ownership so superseded GPU distances can be released during G2.
                 pending_cache = [scoring_distance_cache]

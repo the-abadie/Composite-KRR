@@ -33,9 +33,11 @@ class SearchClock:
                              visible_devices=os.getenv("CUDA_VISIBLE_DEVICES"))
         output = Path(spec.output.directory)
         if output.parent.name != self.arm:
-            raise ValueError("Expected output .../{control,g1,g1_adaptive,g2,g25,g3}/<replicate> for paired search.")
+            raise ValueError("Expected output .../<optimizer>/<replicate> for paired search.")
         self.budget = None
-        if self.arm != "control":
+        if self.arm.startswith("g4"):
+            self.limits = spec.search.g4_budget
+        elif self.arm != "control":
             path = output.parent.parent / "control" / output.name / "search_summary.json"
             summary = json.loads(path.read_text())
             record = summary["settings"]["search_timing"]
@@ -143,7 +145,7 @@ def _inverse_and_slope(transformer, values):
     return values * sd + float(transformer.mean_[0]), sd
 
 
-def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None):
+def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None, *, defer_gradient=False):
     """Coordinates are log(alpha), log(gammas), then simplex weights."""
     torch = require_torch()
     with torch.no_grad():
@@ -172,6 +174,11 @@ def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None):
             if gradient:
                 if adjoints is not None:
                     adjoints.append((c, g, v))
+                if defer_gradient:
+                    if adjoints is None:
+                        raise ValueError("Deferred gradients require adjoint storage")
+                    rows.append(row)
+                    continue
                 deriv = _contract(fold.validation_train_distances, g, c, gamma, weights, cache.kernel_types)
                 deriv -= _contract(fold.train_distances, v, c, gamma, weights, cache.kernel_types)
                 row = torch.cat((row, (-alpha * v.dot(c)).reshape(1), deriv))
