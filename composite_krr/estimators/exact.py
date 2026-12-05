@@ -10,7 +10,7 @@ from composite_krr.estimator_inputs import (
     resolve_sequence,
     unpack_sample_matrix,
 )
-from kernel_mixing import resolve_kernel_products
+from kernel_mixing import resolve_kernel_products, term_blocks
 from linear_baseline import fit_linear_baseline, predict_linear_baseline
 from preprocess import make_data_preprocessor
 from target_utils import as_target_array, as_target_matrix
@@ -27,6 +27,7 @@ class CompositeKRREstimator(BaseEstimator, RegressorMixin):
         kernel_products=None,
         names=None,
         kernel_types=None,
+        kernel_blocks=None,
         normalizations=None,
         pca_components=None,
         pca_whiten=False,
@@ -45,6 +46,7 @@ class CompositeKRREstimator(BaseEstimator, RegressorMixin):
         self.kernel_products = kernel_products
         self.names = names
         self.kernel_types = kernel_types
+        self.kernel_blocks = kernel_blocks
         self.normalizations = normalizations
         self.pca_components = pca_components
         self.pca_whiten = pca_whiten
@@ -83,8 +85,11 @@ class CompositeKRREstimator(BaseEstimator, RegressorMixin):
             self.linear_baseline_ = fit_linear_baseline(X_blocks[self.linear_baseline_index_], y_matrix)
             residual = y_matrix - predict_linear_baseline(X_blocks[self.linear_baseline_index_], self.linear_baseline_)
             y_array = residual[:, 0] if y_array.ndim == 1 else residual
+        self.kernel_blocks_ = term_blocks(self.kernel_blocks, n_blocks)
+        n_terms = len(self.kernel_blocks_)
+        names = [names[i] for i in self.kernel_blocks_]
         kernel_types = resolve_sequence(
-            "kernel_types", self.kernel_types, n_blocks, "rbf"
+            "kernel_types", self.kernel_types, n_terms, "rbf"
         )
         normalizations = resolve_sequence(
             "normalizations", self.normalizations, n_blocks, "none"
@@ -95,8 +100,8 @@ class CompositeKRREstimator(BaseEstimator, RegressorMixin):
         pca_whiten = resolve_sequence(
             "pca_whiten", self.pca_whiten, n_blocks, False
         )
-        products = resolve_kernel_products(self.kernel_products, n_blocks)
-        _, gammas, weights = resolve_kernel_hyperparameters(self, n_components=n_blocks)
+        products = resolve_kernel_products(self.kernel_products, n_terms)
+        _, gammas, weights = resolve_kernel_hyperparameters(self, n_components=n_terms)
 
         self.X_preprocessors_ = []
         X_blocks_t = []
@@ -136,7 +141,7 @@ class CompositeKRREstimator(BaseEstimator, RegressorMixin):
             self.model_ = CompositeTorchKRR(
                 components=components,
                 kernel_products=products,
-                product_weights=weights[n_blocks:],
+                product_weights=weights[n_terms:],
                 alpha=self.alpha,
                 task_coupling=self.task_coupling,
                 dtype=compute_dtype,
@@ -147,12 +152,12 @@ class CompositeKRREstimator(BaseEstimator, RegressorMixin):
             self.model_ = CompositeKRR(
                 components=components,
                 kernel_products=products,
-                product_weights=weights[n_blocks:],
+                product_weights=weights[n_terms:],
                 alpha=self.alpha,
                 task_coupling=self.task_coupling,
                 dtype=compute_dtype,
             )
-        self.model_.fit(X_blocks_t, y_array)
+        self.model_.fit([X_blocks_t[i] for i in self.kernel_blocks_], y_array)
         self.transformed_feature_counts_ = [int(b.shape[1]) for b in X_blocks_t]
         self.n_features_in_ = n_blocks
         self.names_ = names
@@ -186,7 +191,8 @@ class CompositeKRREstimator(BaseEstimator, RegressorMixin):
             for preprocessor, X_block in zip(self.X_preprocessors_, X_blocks)
         ]
 
-        prediction = self.model_.predict(X_blocks_t)
+        indices = getattr(self, "kernel_blocks_", range(len(X_blocks_t)))
+        prediction = self.model_.predict([X_blocks_t[i] for i in indices])
         if self.linear_baseline_ is not None:
             baseline = predict_linear_baseline(X_blocks[self.linear_baseline_index_], self.linear_baseline_)
             prediction = prediction + (baseline[:, 0] if prediction.ndim == 1 else baseline)

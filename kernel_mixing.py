@@ -79,3 +79,13 @@ def mix_kernel_terms(base_kernels, weights, kernel_products=(), *, out=None):
         product *= weights[n_base + term_index]
         total += product
     return total
+
+
+def term_blocks(indices, count):
+    """Map each additive term to its original descriptor, allowing repeats."""
+    if indices is None:
+        return list(range(count))
+    if not len(indices) or any(isinstance(i, bool) or not isinstance(i, Integral)
+                               or not 0 <= i < count for i in indices):
+        raise ValueError("kernel_blocks must contain valid descriptor indices.")
+    return list(indices)

@@ -108,10 +108,13 @@ def analyze_kernel_alignment(
         target_vectors, target_report = _prepare_targets(
             estimator, y, len(X), selected, target_space, target_names,
         )
+    blocks = getattr(regressor, "kernel_blocks_", range(n_components))
+    n_components = len(blocks)
     products = list(regressor.kernel_products_) if include_products else []
     factors = [(i,) for i in range(n_components)] + [tuple(p) for p in products]
     names = list(regressor.names_)
-    labels = names + [" * ".join(names[i] for i in product) for product in products]
+    labels = ([f"{name} ({family})" for name, family in zip(names, regressor.kernel_types_)]
+              if getattr(regressor, "kernel_blocks", None) is not None else names) + [" * ".join(names[i] for i in product) for product in products]
     weights = list(regressor.kernel_weights_)[:len(factors)]
     report = {
         "schema_version": 2, "method": "centered_kernel_alignment",
@@ -130,8 +133,9 @@ def analyze_kernel_alignment(
     units = []
     bases = []
     if n_samples >= 3:
-        for i, preprocessor in enumerate(regressor.X_preprocessors_):
-            block = np.stack(X[selected, i]).astype(regressor.compute_dtype_)
+        for i, source in enumerate(blocks):
+            preprocessor = regressor.X_preprocessors_[source]
+            block = np.stack(X[selected, source]).astype(regressor.compute_dtype_)
             block = block.reshape(n_samples, -1)
             transformed = np.asarray(preprocessor.transform(block), dtype=regressor.compute_dtype_)
             bases.append(np.asarray(pairwise_kernel(

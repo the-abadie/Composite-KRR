@@ -295,7 +295,7 @@ the kernels on the compute device, including CUDA and batched packed CV.
 Matérn uses a temporary polynomial buffer of at most 64 MiB for contiguous
 float64 batches during inference and CV. Alignment reporting runs on CPU.
 
-**Paired G1, G2 and G2.5 searches.** Set `search.paired_optimizer` to `"control"` and then
+**Paired gradient searches.** Set `search.paired_optimizer` to `"control"` and then
 `"g1"` in otherwise identical structured runs with sibling outputs such as
 `task/control/seed_1` and `task/g1/seed_1`. Omit the field for ordinary runs.
 Run both on the same device in one allocation. G1 checks the resolved protocol
@@ -354,6 +354,29 @@ retains the best exact CV result from every phase. Switching rebuilds only
 blocks whose distance metric changed, within the same clock. The journal
 records `default_refined`, `kernel_family_selected` and, when applicable,
 `family_competition`. Phase boundaries can overrun by an in-flight operation.
+
+Use `"g3"` and a sibling `task/g3/seed_1` output for active-set mixtures.
+G3 uses G2.5's first half, then two timed rounds of screening and joint
+refinement. Each round drops zero weights and uses one primal and adjoint
+solve per fold to score inactive descriptor/family pairs. A direction
+transfers a small fraction of the current mixture to one new term at fixed
+alpha. The bandwidth starts at the strongest term on the same descriptor
+and distance metric, or the median-based prior when there is no such term.
+Up to four negative-slope directions enter at zero weight per round.
+SLSQP optimizes all active bandwidths, weights and alpha, restarting near
+the incumbent if it converges early. Exact inner-CV MAE selects the best
+trial across every phase, including the initial default fit.
+
+G3 allows up to 16 terms and retains up to three additional distance
+metrics across blocks. It screens resident metrics first and streams
+alternates one block at a time. Each screen targets a cutoff 15% of the
+total budget before its round ends. The `g3_screen` events record directions
+as [slope, descriptor index, family, gamma], additions and pruning.
+Pass both `regressor__kernel_blocks` (zero-based descriptor indices, possibly
+repeated) and `regressor__kernel_types` from the winning parameters to
+`SavedExactModel` as `kernel_blocks` and `kernel_types`. The saved bandwidths
+and weights follow this term order. Supply input descriptors in their
+original configuration order.
 
 For all arms, use standard scaling without a readout, or an extensive
 readout with `target.normalization = "yeojohnson_bounded_standard"` and

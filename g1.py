@@ -33,7 +33,7 @@ class SearchClock:
                              visible_devices=os.getenv("CUDA_VISIBLE_DEVICES"))
         output = Path(spec.output.directory)
         if output.parent.name != self.arm:
-            raise ValueError("Expected output .../{control,g1,g1_adaptive,g2,g25}/<replicate> for paired search.")
+            raise ValueError("Expected output .../{control,g1,g1_adaptive,g2,g25,g3}/<replicate> for paired search.")
         self.budget = None
         if self.arm != "control":
             path = output.parent.parent / "control" / output.name / "search_summary.json"
@@ -77,7 +77,7 @@ def _log_derivative(term, data, scale, family):
     return term
 
 
-def _contract(distances, left, right, gamma, weights, families):
+def _contract(distances, left, right, gamma, weights, families, *, weights_only=False):
     """Contract left @ (dK/dtheta) @ right without storing a derivative bank."""
     torch = require_torch()
     layouts = {}
@@ -98,11 +98,16 @@ def _contract(distances, left, right, gamma, weights, families):
             data, contraction = d.reshape(-1), layouts[None]
         term = radial_torch(data, scale, family)
         dw.append(contraction.dot(term))
+        if weights_only:
+            del term
+            continue
         if family in ("rbf", "laplacian"):
             dg.append(-weight * scale * contraction.dot(term.mul_(data)))
         else:
             dg.append(weight * contraction.dot(_log_derivative(term, data, scale, family)))
         del term
+    if weights_only:
+        return torch.stack(dw)
     return torch.cat((torch.stack(dg), torch.stack(dw)))
 
 
@@ -128,7 +133,7 @@ def _inverse_and_slope(transformer, values):
     return residual * n + reference, slope
 
 
-def evaluate(cache, x, gradient=True, epsilons=None):
+def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None):
     """Coordinates are log(alpha), log(gammas), then simplex weights."""
     torch = require_torch()
     with torch.no_grad():
@@ -155,6 +160,8 @@ def evaluate(cache, x, gradient=True, epsilons=None):
                 v = torch.cholesky_solve((val.T @ g)[:, None], factor).flatten()
             del factor, val
             if gradient:
+                if adjoints is not None:
+                    adjoints.append((c, g, v))
                 deriv = _contract(fold.validation_train_distances, g, c, gamma, weights, cache.kernel_types)
                 deriv -= _contract(fold.train_distances, v, c, gamma, weights, cache.kernel_types)
                 row = torch.cat((row, (-alpha * v.dot(c)).reshape(1), deriv))
@@ -188,8 +195,10 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     weights[::4] = 1.
     points = np.column_stack((lo + (hi-lo)*sobol[:, :n+1], weights / weights.sum(1)[:, None]))
     delayed = clock.arm == "g25"
-    name = {"g2": "G2", "g25": "G2.5"}.get(clock.arm, "G1")
-    screen_end = clock.started + .15 * clock.budget if delayed else deadline
+    mixture = clock.arm == "g3"
+    blocks = list(range(n))
+    name = {"g3": "G3", "g2": "G2", "g25": "G2.5"}.get(clock.arm, "G1")
+    screen_end = clock.started + .15 * clock.budget if delayed or mixture else deadline
     stage = journal.stage(name, requested_trials=None, bounds=dict(log_and_simplex=bounds,
                           sobol_gamma_prior=prior, seconds=clock.budget))
     history = dict(params=[], mean_test_score=[], std_test_score=[])
@@ -205,6 +214,8 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
                       kernel_weights=x[n+1:].tolist())
         if name != "G1":
             params["kernel_types"] = list(current.kernel_types)
+        if mixture:
+            params["kernel_blocks"] = list(blocks)
         score = -float(errors.mean())
         stage.trial(params, -errors, branch=int(branch), rung=rung, smooth_loss=loss,
                     **({"family_block": block} if block is not None else {}),
@@ -300,7 +311,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         default = (-best.best_score_, branches[0][1], incumbent_point())
         journal.append(dict(event="default_refined", score=best.best_score_, kernel_types=original))
     sweep_end = clock.started + .65 * clock.budget if delayed else deadline
-    if name != "G1" and perf_counter() < sweep_end:
+    if name in ("G2", "G2.5") and perf_counter() < sweep_end:
         # G2 screens at the best Sobol point. G2.5 uses the refined default.
         options = ("rbf", "laplacian", "matern32", "matern52", "rational_quadratic")
         lead = default[1] if delayed else selected[0]
@@ -352,7 +363,37 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
                 scores[i] = np.inf
             scores[lead] = -score
     reserve = iter(i for i in np.argsort(scores) if i not in selected)
-    if delayed:
+    if mixture:
+        from g3 import expand
+        base, extras = cache, {}
+        lead = halve(starts(), [64, 48], clock.started + .50 * clock.budget)[0][1]
+        rng = np.random.default_rng(seed)
+        # Two active-set updates. Each reopens the best exact-CV incumbent,
+        # including when the previous expansion made no progress.
+        for cycle, fraction in enumerate((.75, 1.), 1):
+            end = clock.started + fraction * clock.budget
+            if perf_counter() >= end:
+                continue
+            screen_limit = end - .15 * clock.budget
+            cache = base
+            cache, blocks, x = expand(base, extras, best.best_params_, prefix, legal,
+                build_alternate, lambda: perf_counter() >= screen_limit, journal, cycle, epsilons)
+            n = len(blocks)
+            bounds = [*np.log([alpha_bounds, *(legal[i] for i in blocks)]), *([(0., 1.)] * n)]
+            jac = np.r_[np.zeros(n+1), np.ones(n)]
+            constraint = dict(type="eq", fun=lambda x: x[n+1:].sum()-1, jac=lambda x: jac)
+            scale = max(-best.best_score_, 1e-15)
+            incumbent = refine((-best.best_score_, lead, x), end, cycle+2)
+            # If SLSQP converges early, restart locally in the current term layout.
+            while perf_counter() < end:
+                point = incumbent[2].copy()
+                low, high = np.asarray(bounds[:n+1]).T
+                point[:n+1] = np.clip(point[:n+1] + rng.normal(size=n+1), low, high)
+                point[n+1:] = .9 * point[n+1:] + .1 / n
+                attempt = refine((np.inf, lead, point), end, cycle+2)
+                if attempt[0] < incumbent[0]:
+                    incumbent = attempt
+    elif delayed:
         def switch(types):
             # Keep one GPU cache. Rebuild only blocks that cross metrics.
             nonlocal cache

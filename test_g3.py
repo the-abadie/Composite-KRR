@@ -1,0 +1,119 @@
+"""Check G3 activation derivatives, repeated descriptors and exact CV replay."""
+import importlib.util
+from itertools import count
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from scipy.spatial.distance import cdist
+from sklearn.base import clone
+from sklearn.model_selection import cross_val_score
+from sklearn.preprocessing import StandardScaler
+
+import test_search_evidence as fixtures
+from search_random import staged_random_search_cv
+
+
+@unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
+class G3Tests(unittest.TestCase):
+    def test_activation_slope(self):
+        import torch
+        from g1 import evaluate
+        from g3 import slopes, view
+        from composite_krr.packed_distances import pack_distances
+        from pytorch_backend import TorchDistanceCache, TorchFoldDistanceCache
+        rng = np.random.default_rng(4)
+        x, y = rng.normal(size=(22, 4)), rng.normal(size=(22, 1))
+        scaler = StandardScaler().fit(y[:15])
+        for device in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []):
+            def tensor(a):
+                return torch.as_tensor(a, device=device)
+            dist = cdist(x, x[:15], "sqeuclidean")
+            fold = TorchFoldDistanceCache(0, [pack_distances(tensor(dist[:15]), 4)],
+                [tensor(dist[15:])], tensor(scaler.transform(y[:15])), y[15:], tensor(y[15:]), scaler)
+            cache = TorchDistanceCache([fold], ["a"], ["rbf"], ["none"], [None], [False],
+                                       device, torch.float64)
+            vectors = []
+            _, loss, grad = evaluate(cache, np.r_[np.log([.01, .03]), 1.], adjoints=vectors)
+            candidates = [("matern32", .13), ("matern52", .7), ("rational_quadratic", .08)]
+            with patch.object(torch.linalg, "cholesky", side_effect=AssertionError):
+                d = slopes(cache, 0, candidates, vectors, grad[-1])
+            for (family, gamma), slope in zip(candidates, d):
+                mixed = view(cache, {}, [(0, "rbf"), (0, family)])
+                step = 1e-7
+                point = np.r_[np.log([.01, .03, gamma]), 1-step, step]
+                diff = (evaluate(mixed, point, False)[1]-loss)/step
+                np.testing.assert_allclose(slope, diff, rtol=2e-5, atol=1e-6)
+
+    def test_search_and_replay(self):
+        from kernel_alignment import analyze_kernel_alignment
+        case = fixtures.SearchEvidenceTests()
+        case.setUp()
+        case.y = case.features[:, 0]
+        estimator = case.estimator().set_params(regressor__kernel_products=[],
+                                                 regressor__kernel_types=["laplacian", "laplacian"])
+        opts = case.options() | dict(cached_scoring_backend="pytorch", pytorch_device="cpu",
+                                     distance_cache_storage="device_packed", refit=True)
+        clock = SimpleNamespace(arm="g3", budget=1.5, started=0.,
+                                start=lambda cache: None, finish=lambda journal: None)
+        ticks = count()
+        with TemporaryDirectory() as out, patch("g1.perf_counter", side_effect=lambda: next(ticks)/1000):
+            fit = staged_random_search_cv(estimator, case.X, case.y, search_clock=clock,
+                                          search_output_dir=out, **opts)
+            events = list(map(json.loads, (Path(out)/"search_history.jsonl").read_text().splitlines()))
+        screens = [e for e in events if e["event"] == "g3_screen"]
+        self.assertEqual(len(screens), 2)
+        self.assertTrue(any(e["added"] for e in screens))
+        trials = [r for r in events if r["event"] == "trial"]
+        self.assertAlmostEqual(fit.best_score_, max(r["mean_score"] for r in trials))
+        for rung in (3, 4):
+            rows = [r for r in trials if r["rung"] == rung]
+            for row in (rows[0], rows[-1]):
+                p = row["params"]
+                self.assertLessEqual(len(p["kernel_blocks"]), 16)
+                self.assertAlmostEqual(sum(p["kernel_weights"]), 1.)
+                oracle = clone(estimator).set_params(**{"regressor__"+k:v for k,v in p.items()})
+                scores = cross_val_score(oracle, case.X, case.y, scoring=opts["scoring"], cv=case.cv)
+                np.testing.assert_allclose(scores, row["split_scores"], atol=1e-8)
+        mixed = next(r["params"] for r in trials if len(r["params"]["kernel_blocks"]) > 2)
+        model = clone(estimator).set_params(**{"regressor__"+k:v for k,v in mixed.items()})
+        model.fit(case.X, case.y)
+        report = analyze_kernel_alignment(model, case.X)
+        self.assertEqual(len(report["terms"]), len(mixed["kernel_blocks"]))
+        self.assertEqual(len(set(report["labels"])), len(report["terms"]))
+
+    def test_repeated_descriptor_saved_prediction(self):
+        from run_config import KRRConfig
+        from saved_model import SavedExactModel
+        case = fixtures.SearchEvidenceTests()
+        case.setUp()
+        spec = KRRConfig.from_mapping(dict(
+            descriptors=[dict(id="first", path="a.npy"), dict(id="second", path="b.npy")],
+            target=dict(path="y.npy"), split=dict(mode="random", n_train=20),
+            search=dict(paired_optimizer="g3"),
+            execution=dict(backend="pytorch", n_jobs=1, torch=dict(device="cpu"),
+                           distance_cache=dict(n_jobs=1, storage="device_packed")),
+            output=dict(directory="out"))).spec
+        params = dict(kernel_blocks=[1, 0, 1], kernel_types=["matern32", "laplacian", "rbf"],
+                      kernel_weights=[.3, .5, .2], gammas=[.1, .05, .4], alpha=.03)
+        est = case.estimator().set_params(regressor__kernel_products=[],
+            **{"regressor__"+k:v for k,v in params.items()})
+        est.fit(case.X[:20], case.y[:20])
+        blocks = [np.stack(column) for column in case.X.T]
+        from sklearn.metrics.pairwise import laplacian_kernel, rbf_kernel
+        scaled = [StandardScaler().fit(b[:20]).transform(b) for b in blocks]
+        from kernels import pairwise_kernel
+        k = .5 * laplacian_kernel(scaled[0], gamma=.05) + .2 * rbf_kernel(scaled[1], gamma=.4)
+        k += .3 * pairwise_kernel(scaled[1], metric="matern32", gamma=.1)
+        y = case.y[:20]
+        pred = y.mean() + k[20:, :20] @ np.linalg.solve(k[:20, :20]+.03*np.eye(20), y-y.mean())
+        np.testing.assert_allclose(est.predict(case.X[20:]), pred, atol=1e-9)
+        for backend in ("numpy", "pytorch"):
+            restored = SavedExactModel(spec, [b[:20] for b in blocks], y, est.regressor_.model_.dual_coef_,
+                params["gammas"], params["kernel_weights"], params["alpha"], backend=backend,
+                kernel_types=params["kernel_types"], kernel_blocks=params["kernel_blocks"])
+            np.testing.assert_allclose(restored.predict([b[20:] for b in blocks]), pred, atol=1e-9)

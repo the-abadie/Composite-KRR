@@ -219,7 +219,7 @@ class FamilySchedule(ConfigModel):
 
 
 class SearchConfig(ConfigModel):
-    paired_optimizer: Literal["control", "g1", "g1_adaptive", "g2", "g25"] | None = Field(default=None, exclude_if=lambda v: v is None,
+    paired_optimizer: Literal["control", "g1", "g1_adaptive", "g2", "g25", "g3"] | None = Field(default=None, exclude_if=lambda v: v is None,
         description="Time the usual search or run gradient refinement against a sibling control on the same device.")
     seed: Seed | None = Field(default=None, description="Optimizer seed; null inherits the run/split seed.")
     history_batch_size: PositiveInt = Field(default=32, description="Maximum cached candidates per durable history checkpoint; rounded up to the GPU candidate batch size.")
@@ -361,6 +361,8 @@ class RunConfig(ConfigModel):
                 and 0 < contribution_trials < self.search.bayesian.rounds):
             raise ValueError("Contribution Bayesian trial cap must cover the configured number of rounds, or be zero.")
         if self.search.paired_optimizer:
+            if self.search.paired_optimizer == "g3" and len(self.descriptors) > 16:
+                raise ValueError("G3 supports at most 16 initial descriptors.")
             cache = self.execution.distance_cache
             if (self.execution.backend != "pytorch" or self.execution.dtype != "float64"
                     or not cache.enabled or cache.storage == "host" or cache.dtype == "float32"

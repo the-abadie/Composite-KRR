@@ -741,7 +741,7 @@ def staged_random_search_cv(
         if search_clock is not None:
             search_clock.start(scoring_distance_cache)
         build_alternate = None
-        if kernel_family_cv or (search_clock is not None and search_clock.arm in ("g2", "g25")):
+        if kernel_family_cv or (search_clock is not None and search_clock.arm in ("g2", "g25", "g3")):
             from sklearn.model_selection import check_cv
             # Reuse the actual ordered folds, including for stateful splitters.
             frozen_cv = check_cv([(fold.train_indices, fold.validation_indices)

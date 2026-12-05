@@ -2,7 +2,7 @@
 import numpy as np
 
 from class_CompositeKRR import CompositeKRR, KernelComponent
-from kernel_mixing import resolve_kernel_products
+from kernel_mixing import resolve_kernel_products, term_blocks
 from preprocess import make_data_preprocessor, make_target_preprocessor, descriptor_preprocessing
 
 
@@ -15,7 +15,7 @@ class SavedExactModel:
     """
 
     def __init__(self, spec, train_blocks, train_targets, coefficients, gammas,
-                 weights, alpha, *, backend="numpy", device="cpu", kernel_types=None):
+                 weights, alpha, *, backend="numpy", device="cpu", kernel_types=None, kernel_blocks=None):
         if spec.model.backend != "exact" or spec.model.linear_baseline is not None:
             raise ValueError("Saved inference requires exact KRR without a linear baseline")
         if spec.target.readout is not None:
@@ -36,6 +36,12 @@ class SavedExactModel:
         if coef.shape != targets.shape or not np.isfinite(coef).all():
             raise ValueError("Invalid saved coefficients")
         names = [d.id for d in spec.descriptors]
+        if spec.search.paired_optimizer == "g3" and kernel_blocks is None:
+            raise ValueError("Pass the fitted regressor__kernel_blocks for G3.")
+        self.blocks = term_blocks(kernel_blocks, len(names))
+        if kernel_blocks is not None and spec.kernel_products:
+            raise ValueError("Term mappings require additive kernels.")
+        names = [names[i] for i in self.blocks]
         products = resolve_kernel_products(
             [[names.index(n) for n in term] for term in spec.kernel_products], len(names)
         )
@@ -48,14 +54,14 @@ class SavedExactModel:
         # runner.py always uses normalize_kernel_weights=True.
         weights = weights / weights.sum()
         if kernel_types is None:
-            if spec.search.kernel_family_cv or spec.search.paired_optimizer in ("g2", "g25"):
+            if spec.search.kernel_family_cv or spec.search.paired_optimizer in ("g2", "g25", "g3"):
                 raise ValueError("Pass the fitted regressor__kernel_types from run_metrics.json for kernel-family CV.")
             kernel_types = [d.kernel for d in spec.descriptors]
         components = [KernelComponent(name, float(g), float(w), family)
                       for name, g, w, family in zip(names, gammas, weights[:len(names)], kernel_types, strict=True)]
         self.model = CompositeKRR(components, float(alpha), self.dtype, products,
                                   weights[len(names):].tolist())
-        if len(train_blocks) != len(names):
+        if len(train_blocks) != len(spec.descriptors):
             raise ValueError("Training block count differs from the configuration")
         self.transforms = []
         self.train_blocks = []
@@ -66,6 +72,8 @@ class SavedExactModel:
             transform = make_data_preprocessor(descriptor_preprocessing(d))
             self.train_blocks.append(np.asarray(transform.fit_transform(block), dtype=self.dtype))
             self.transforms.append(transform)
+        self.input_widths = [block.shape[1] for block in self.train_blocks]
+        self.train_blocks = [self.train_blocks[i] for i in self.blocks]
         self.target_transform = make_target_preprocessor(spec.target.normalization)
         self.target_transform.fit(targets)
         self.coefficients = coef
@@ -82,7 +90,7 @@ class SavedExactModel:
             raise ValueError("Evaluation block count differs from the configuration")
         n = len(blocks[0])
         transformed = []
-        for transform, block, train in zip(self.transforms, blocks, self.train_blocks, strict=True):
+        for transform, block, width in zip(self.transforms, blocks, self.input_widths, strict=True):
             block = np.asarray(block, dtype=self.dtype)
             if len(block) != n or not n:
                 raise ValueError("Evaluation blocks must have the same nonzero sample count")
@@ -90,9 +98,10 @@ class SavedExactModel:
             if not np.isfinite(block).all():
                 raise ValueError("Invalid evaluation descriptors")
             values = np.asarray(transform.transform(block), dtype=self.dtype)
-            if values.shape[1] != train.shape[1]:
+            if values.shape[1] != width:
                 raise ValueError("Invalid transformed evaluation descriptor width")
             transformed.append(values)
+        transformed = [transformed[i] for i in self.blocks]
         if self.backend == "numpy":
             pred = self.model._composite_kernel(transformed, self.train_blocks) @ self.coefficients
         else:
