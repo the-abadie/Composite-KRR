@@ -37,6 +37,22 @@ class G4Tests(unittest.TestCase):
         np.testing.assert_allclose(actual[0], expected[0])
         np.testing.assert_allclose(deferred_gradient(cache, p, vectors), expected[2], atol=1e-11)
 
+    def test_normalized_gradient_and_projection(self):
+        from g4 import diagonal_simplex, normalized_objective
+        z = np.array([.1, .2, .3, .6])
+        def fun(z):
+            return normalized_objective(z, 1, lambda x: x @ x, lambda x: 2*x)
+        for step in np.eye(4)*1e-6:
+            diff = (fun(z+step)[0]-fun(z-step)[0])/2
+            self.assertAlmostEqual(diff, fun(z)[1] @ step, places=10)
+        w = np.array([.1, .3, .9])
+        steps = np.array([.5, 1., .1])
+        p = diagonal_simplex(w, steps)
+        self.assertAlmostEqual(p.sum(), 1.)
+        self.assertGreaterEqual(p.min(), 0.)
+        np.testing.assert_allclose(((w-p)/steps)[p>0], ((w-p)/steps)[-1])
+        np.testing.assert_allclose(diagonal_simplex(np.array([2., -1.]), np.ones(2)), [1., 0.])
+
     def test_search(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -45,7 +61,7 @@ class G4Tests(unittest.TestCase):
             np.save(root/'z.npy', x**2)
             np.save(root/'y.npy', np.exp(x[:, 0] + x[:, 2]**2/4))
             screens = []
-            for arm in ('g4s',):
+            for arm in ('g4s', 'g4a', 'g4l', 'g4h'):
                 out = root/arm/'seed_1'
                 cfg = KRRConfig.from_mapping(dict(
                     descriptors=[dict(id="x", path=str(root/'x.npy'), kernel="rbf"),
@@ -61,6 +77,9 @@ class G4Tests(unittest.TestCase):
                 run(cfg)
                 events = list(map(json.loads, (out/'search_history.jsonl').read_text().splitlines()))
                 trials = [r for r in events if r['event']=='trial']
+                methods = {r['method'] for r in trials[96:]}
+                self.assertEqual(methods, dict(g4s={'slsqp'}, g4l={'lbfgsb'},
+                                               g4h={'adam', 'slsqp'}, g4a={'adam'})[arm])
                 screens.append([r['params'] for r in trials[:96]])
                 self.assertEqual(screens[0], screens[-1])
                 end = next(r for r in events if r['event']=='g4_end')

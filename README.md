@@ -394,6 +394,17 @@ SLSQP. Set these two fields together under `search`. No sibling run is needed.
 }
 ```
 
+The output parent must match the arm. Other choices for `paired_optimizer`
+are `g4a` (projected Adam), `g4l` (L-BFGS-B), and `g4h` (Adam followed by
+SLSQP). Adam uses bias-corrected moments (0.9, 0.999), epsilon 1e-8 and
+cosine decay to 10% from rates 0.12 for log parameters and 0.025 for
+weights. It removes the weight gradient's common offset and projects in
+the adaptive diagonal metric. The hybrid spends up to half the local cap
+on Adam and starts SLSQP from its best exact CV point. L-BFGS-B optimizes
+bounded nonnegative amplitudes, normalizes them to sum to one, and adds
+half the squared deviation of the raw sum from one to remove scale ambiguity.
+This penalty never enters model selection. All arms allow exact zero weights.
+
 G4 scores 96 seeded Sobol points, refines 2–8 diverse starts independently,
 then reopens the best exact CV solution for each G3-style mixture expansion.
 Each local call ends on solver termination or its evaluation ceiling. Line

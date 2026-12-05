@@ -28,6 +28,31 @@ def project(x, bounds):
     return np.r_[np.clip(x[:k], *bounds.T), simplex(x[k:])]
 
 
+def diagonal_simplex(w, steps):
+    """Project under Adam's diagonal metric, giving w_i - lambda * step_i."""
+    order = np.argsort(-(w / steps))
+    shifts = (np.cumsum(w[order])-1.) / np.cumsum(steps[order])
+    active = w[order] > shifts * steps[order]
+    result = np.maximum(w - shifts[np.flatnonzero(active)[-1]] * steps, 0.)
+    return result / result.sum()
+
+
+def normalized_objective(z, k, value, jac):
+    """L-BFGS-B box coordinates. The radial penalty fixes the redundant scale."""
+    raw = z[k:]
+    total = raw.sum()
+    if total <= 1e-12:
+        # Reject the undefined all-zero ray and point the solver back into the box.
+        return 1e20, np.r_[np.zeros(k), -np.ones_like(raw)]
+    w = raw/total
+    x = np.r_[z[:k], w]
+    loss = value(x)
+    gradient = jac(x).copy()
+    dw = gradient[k:]
+    dw[:] = (dw - dw @ w)/total + (total-1.)
+    return loss + .5*(total-1.)**2, gradient
+
+
 def residual(x, grad, bounds):
     return float(np.max(np.abs(x - project(x - grad, bounds))))
 
@@ -105,9 +130,51 @@ class Local:
                           constraints=constraint, options={"ftol": 1e-9, "maxiter": self.limit})
         return str(result.message)
 
+    def lbfgsb(self, point):
+        self.method = 'lbfgsb'
+        k = len(self.bounds)
+        result = minimize(normalized_objective, point, args=(k, self.value, self.jac),
+                          method='L-BFGS-B', jac=True,
+                          bounds=[*self.bounds, *([(0., 1.)]*(len(point)-k))],
+                          options=dict(ftol=1e-12, gtol=1e-6, maxiter=self.limit, maxls=30))
+        return str(result.message)
+
+    def adam(self, point, steps):
+        self.method = 'adam'
+        k = len(self.bounds)
+        x = point.copy()
+        m, v = np.zeros_like(x), np.zeros_like(x)
+        rates = np.r_[np.full(k, .12), np.full(len(x)-k, .025)]
+        for t in range(1, steps+1):
+            grad = self.jac(x)
+            if residual(x, grad, self.bounds) <= PG_TOL:
+                return 'projected_gradient'
+            # Remove the common normal component before estimating the moments.
+            grad[k:] -= grad[k:].mean()
+            m = .9*m + .1*grad
+            v = .999*v + .001*grad**2
+            decay = .1 + .9*(1.+np.cos(np.pi*(t-1)/steps))/2.
+            step = rates*decay/(np.sqrt(v/(1.-.999**t)) + 1e-8)
+            x -= step*m/(1.-.9**t)
+            x[:k] = np.clip(x[:k], *self.bounds.T)
+            x[k:] = diagonal_simplex(x[k:], step[k:])
+        return 'step_limit'
+
     def run(self, point):
+        arm = self.search.clock.arm
         try:
-            reason = self.slsqp(point)
+            if arm == 'g4a':
+                reason = self.adam(point, self.limit)
+            elif arm == 'g4l':
+                reason = self.lbfgsb(point)
+            else:
+                if arm == 'g4h':
+                    warmup = self.adam(point, self.limit//2)
+                    self.search.event('g4_switch', branch=self.branch, cycle=self.cycle,
+                                      reason=warmup, evaluations=self.evals, best_mae=self.best_mae)
+                    point = self.best_x
+                    self.method = 'slsqp'
+                reason = self.slsqp(point)
         except Limit:
             reason = 'evaluation_limit'
         self.search.event('g4_local_end', branch=self.branch, cycle=self.cycle,

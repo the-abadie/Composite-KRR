@@ -227,7 +227,7 @@ class G4Budget(ConfigModel):
 
 class SearchConfig(ConfigModel):
     g4_budget: G4Budget | None = Field(default=None, exclude_if=lambda v: v is None)
-    paired_optimizer: Literal["control", "g1", "g1_adaptive", "g2", "g25", "g3", "g4s"] | None = Field(default=None, exclude_if=lambda v: v is None,
+    paired_optimizer: Literal["control", "g1", "g1_adaptive", "g2", "g25", "g3", "g4s", "g4a", "g4l", "g4h"] | None = Field(default=None, exclude_if=lambda v: v is None,
         description="G4 requires g4_budget. Earlier gradient arms use the sibling control time on the same device.")
     seed: Seed | None = Field(default=None, description="Optimizer seed; null inherits the run/split seed.")
     history_batch_size: PositiveInt = Field(default=32, description="Maximum cached candidates per durable history checkpoint; rounded up to the GPU candidate batch size.")
