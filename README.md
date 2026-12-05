@@ -429,6 +429,25 @@ searches reuse fold vectors and defer gradient contractions until requested.
 The example allows 1,381 five-fold objective evaluations including the final
 diagnostic screen. No other search trial settings determine this budget.
 
+The Torch gradient search skips exactly zero-weight terms when building
+training and validation kernels. Their bandwidth derivatives are zero.
+The weight derivative still needs the term so the optimizer can reactivate
+it. Tiny positive weights stay active. Additive Torch refits and predictions
+also skip zero terms. Product models retain bases needed by interactions.
+The distance cache and the size of the shared Cholesky factor are unchanged.
+
+For G4 only, add `"search_profile": true` to the existing `reporting` object
+to collect `settings.search_timing.profile` in `search_summary.json`.
+Profiling defaults to off. The profile reports calls and seconds for kernel
+assembly, Cholesky, primal and adjoint solves, and gradient contractions
+using CUDA stream events or a CPU performance counter. `screen_inclusive`
+includes the phases inside each fresh expansion screen, so summing all
+timings double-counts work. Initial distance caching is timed separately
+in `run_metrics.json`. The `terms` counters count executed and skipped
+forward terms and bandwidth derivatives once per matrix (training and
+validation per fold). They exclude inactive-family probes and do not
+measure wall-time savings.
+
 Set `search.g4_budget.alternative_restart` to `true` for one alternative
 restart per fit. The default is off for historical comparisons. If an
 expansion repeats its ordered blocks, families, log parameters and weights,

@@ -141,7 +141,8 @@ class G4Tests(unittest.TestCase):
                                                                     cycles=2, cycle_evaluations=16)),
                     execution=dict(backend="pytorch", n_jobs=1, torch=dict(device="cpu"),
                                    distance_cache=dict(n_jobs=1, storage="device_packed")),
-                    reporting=dict(kernel_alignment=dict(enabled=True, include_target=True)),
+                    reporting=dict(search_profile=arm=='g4h20',
+                                   kernel_alignment=dict(enabled=True, include_target=True)),
                     output=dict(directory=str(out)), verbosity=0))
                 run(cfg)
                 events = list(map(json.loads, (out/'search_history.jsonl').read_text().splitlines()))
@@ -167,5 +168,13 @@ class G4Tests(unittest.TestCase):
                     self.assertAlmostEqual(sum(weights), 1.)
                     self.assertGreaterEqual(min(weights), 0.)
                 s = json.loads((out/'search_summary.json').read_text())
+                profile = s['settings']['search_timing'].get('profile')
+                if arm == 'g4h20':
+                    self.assertEqual(profile['calls']['cholesky'], 3*end['objective_evaluations'])
+                    self.assertEqual(profile['calls']['gradient'], 3*end['gradient_evaluations'])
+                    self.assertEqual(profile['calls']['screen_inclusive'], end['screens'])
+                    self.assertTrue(all(t>=0 for t in profile['seconds'].values()))
+                else:
+                    self.assertIsNone(profile)
                 self.assertAlmostEqual(s['selected']['score'], max(t['mean_score'] for t in trials))
                 self.assertAlmostEqual(-s['best_score'], json.loads((out/'run_metrics.json').read_text())['cv_mae'])

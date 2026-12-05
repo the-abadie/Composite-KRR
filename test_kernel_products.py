@@ -320,6 +320,25 @@ class ProductKernelTests(unittest.TestCase):
         torch.testing.assert_close(tiled, dense, rtol=0, atol=0)
 
     @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is optional")
+    def test_zero_additive_weight_still_contributes_to_products(self):
+        import torch
+        from unittest.mock import patch
+        from class_CompositeKRR import KernelComponent
+        import torch_exact_krr as exact
+        blocks = [torch.as_tensor(b) for b in self.blocks[:2]]
+        cs = [KernelComponent('a', .1, 0., 'rbf'), KernelComponent('b', .2, 1., 'laplacian')]
+        with patch.object(exact, '_kernel_component_torch', wraps=exact._kernel_component_torch) as base:
+            total = exact._composite_kernel_torch(blocks, blocks, cs, torch=torch)
+            self.assertEqual(base.call_count, 1)
+            product = exact._composite_kernel_torch(blocks, blocks, cs, torch=torch,
+                                                     kernel_products=[(0, 1)], product_weights=[.5])
+            self.assertEqual(base.call_count, 3)
+            empty = exact._composite_kernel_torch(blocks[:1], blocks[:1], cs[:1], torch=torch)
+            self.assertEqual(base.call_count, 3)
+        torch.testing.assert_close(empty, torch.zeros_like(total))
+        torch.testing.assert_close(product, total*(1+.5*torch.exp(-.1*torch.cdist(blocks[0], blocks[0])**2)))
+
+    @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is optional")
     def test_torch_training_gram_matches_dense_products(self):
         import torch
         from class_CompositeKRR import KernelComponent

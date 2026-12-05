@@ -67,7 +67,8 @@ def _stream_alternate(base, build, i, families, bounds, vectors, baseline):
     return gamma, slopes(replace(base, folds=staged), 0, candidates, vectors, baseline)
 
 
-def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, epsilons, *, diagnostics=None):
+def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, epsilons, *,
+           diagnostics=None, profile=None):
     """Prune zeroes, rank inactive families with one shared adjoint per fold and admit up to four."""
     from g1 import evaluate
     entries = list(zip(params[prefix+"kernel_blocks"], params[prefix+"kernel_types"],
@@ -88,7 +89,7 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
 
     vectors = []
     x = point()
-    _, _, gradient = evaluate(current(), x, epsilons=epsilons, adjoints=vectors)
+    _, _, gradient = evaluate(current(), x, epsilons=epsilons, adjoints=vectors, profile=profile)
     if diagnostics is not None:
         diagnostics.update(point=x, gradient=gradient, blocks=[r[0] for r in live])
     baseline = gradient[-len(live):] @ x[-len(live):]

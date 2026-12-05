@@ -46,6 +46,47 @@ class G1Tests(unittest.TestCase):
                 diff = evaluate(cache, p+1e-7*direction, False)[1]-loss
                 np.testing.assert_allclose(diff/1e-7, gradient @ direction, rtol=1e-4)
 
+    def test_zero_weight_skips_forward_and_bandwidth_but_retains_weight_derivative(self):
+        from unittest.mock import patch
+        import torch
+        from g1 import evaluate
+        from g4 import deferred_gradient
+        from composite_krr.packed_distances import pack_distances
+        from composite_krr.search_profile import SearchProfile
+        from kernels import radial_torch
+        from pytorch_backend import TorchFoldDistanceCache
+
+        rng = np.random.default_rng(4)
+        x, y = rng.normal(size=(18, 3)), rng.normal(size=(18, 1))
+        scaler = StandardScaler().fit(y[:12])
+        for device in ['cpu'] + (['cuda'] if torch.cuda.is_available() else []):
+            def tensor(a):
+                return torch.as_tensor(a, device=device)
+            d = tensor(cdist(x, x[:12], 'sqeuclidean'))
+            for panel in (4, 100):
+                fold = TorchFoldDistanceCache(0, [pack_distances(d[:12], panel)]*3,
+                    [d[12:]]*3, tensor(scaler.transform(y[:12])), y[12:], tensor(y[12:]), scaler)
+                cache = SimpleNamespace(folds=[fold], n_components=3,
+                                        kernel_types=['matern52', 'rbf', 'rbf'])
+                p = np.r_[np.log([.02, .12, .26, .7]), 0., 1., 1e-16]
+                profile = SearchProfile(d.device)
+                with patch('pytorch_backend.radial_torch', wraps=radial_torch) as build, \
+                     patch('g1._log_derivative', side_effect=AssertionError):
+                    _, loss, grad = evaluate(cache, p, profile=profile)
+                    self.assertEqual([c.args[2] for c in build.call_args_list],
+                                     ['rbf', 'rbf']*2)
+                    vectors = []
+                    evaluate(cache, p, adjoints=vectors, defer_gradient=True, profile=profile)
+                    actual = deferred_gradient(cache, p, vectors, profile=profile)
+                np.testing.assert_allclose(actual, grad, atol=1e-12)
+                self.assertEqual(grad[1], 0.)
+                self.assertNotEqual(grad[4], 0.)
+                direction = np.r_[np.zeros(4), 1., -1., 0.]
+                diff = evaluate(cache, p+1e-7*direction, False)[1]-loss
+                np.testing.assert_allclose(diff/1e-7, grad @ direction, rtol=1e-4, atol=1e-7)
+                self.assertEqual(profile.summary()['terms'],
+                                 dict(forward=8, forward_skipped=4, bandwidth=8, bandwidth_skipped=4))
+
     def test_pair(self):
         from g1 import SearchClock
         with TemporaryDirectory() as directory:

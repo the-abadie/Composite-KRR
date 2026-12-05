@@ -1,5 +1,6 @@
 """Time-matched multistart optimization of additive exact KRR."""
 from hashlib import sha256
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from scipy.optimize import minimize
 from scipy.stats import qmc
 
 from composite_krr.packed_distances import PackedDistances
+from composite_krr.search_profile import SearchProfile
 from composite_krr.torch_runtime import require_torch
 from postprocess import attach_random_search_history
 from pytorch_backend import composite_kernel_from_distances_pytorch, _inverse_transform_tensor_pytorch
@@ -35,6 +37,8 @@ class SearchClock:
         if output.parent.name != self.arm:
             raise ValueError("Expected output .../<optimizer>/<replicate> for paired search.")
         self.budget = None
+        self.profile = None
+        self.profile_enabled = spec.reporting.search_profile
         if self.arm.startswith("g4"):
             self.limits = spec.search.g4_budget
         elif self.arm != "control":
@@ -53,6 +57,8 @@ class SearchClock:
         if any(f.y_train_transformed.device != self.device for f in cache.folds):
             raise ValueError("Paired optimization requires a single device.")
         self.sync = lambda: torch.cuda.synchronize(self.device) if self.device.type == "cuda" else None
+        if self.profile_enabled:
+            self.profile = SearchProfile(self.device)
         self.sync()
         self.started = perf_counter()
 
@@ -60,6 +66,8 @@ class SearchClock:
         self.sync()
         journal.settings["search_timing"] = dict(arm=self.arm, identity=self.identity,
             seconds=perf_counter() - self.started, budget_seconds=self.budget)
+        if self.profile is not None:
+            journal.settings["search_timing"]["profile"] = self.profile.summary()
 
 
 def _log_derivative(term, data, scale, family):
@@ -79,7 +87,7 @@ def _log_derivative(term, data, scale, family):
     return term
 
 
-def _contract(distances, left, right, gamma, weights, families, *, weights_only=False):
+def _contract(distances, left, right, gamma, weights, families, *, weights_only=False, zero=None):
     """Contract left @ (dK/dtheta) @ right without storing a derivative bank."""
     torch = require_torch()
     layouts = {}
@@ -103,7 +111,10 @@ def _contract(distances, left, right, gamma, weights, families, *, weights_only=
         if weights_only:
             del term
             continue
-        if family in ("rbf", "laplacian"):
+        if zero is not None and zero[len(dg)]:
+            # dw is still required to let a zero-weight term re-enter.
+            dg.append(torch.zeros_like(dw[-1]))
+        elif family in ("rbf", "laplacian"):
             dg.append(-weight * scale * contraction.dot(term.mul_(data)))
         else:
             dg.append(weight * contraction.dot(_log_derivative(term, data, scale, family)))
@@ -145,22 +156,50 @@ def _inverse_and_slope(transformer, values):
     return values * sd + float(transformer.mean_[0]), sd
 
 
-def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None, *, defer_gradient=False):
+def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None, *, defer_gradient=False, profile=None):
     """Coordinates are log(alpha), log(gammas), then simplex weights."""
     torch = require_torch()
     with torch.no_grad():
         n = cache.n_components
         params = cache.folds[0].y_train_transformed.new_tensor(x)
         alpha, gamma, weights = params[0].exp(), params[1:n+1].exp(), params[n+1:]
-        opts = dict(gammas=gamma, weights=weights, kernel_types=cache.kernel_types)
+        # The optimizer point is already on the host. Never read a CUDA
+        # scalar to decide whether to skip a matrix operation.
+        zero = np.asarray(x[n+1:]) == 0
+        active = np.flatnonzero(~zero).tolist()
+        if len(active) == n:
+            opts = dict(gammas=gamma, weights=weights, kernel_types=cache.kernel_types)
+        elif active:
+            opts = dict(gammas=torch.stack([gamma[j] for j in active]),
+                        weights=torch.stack([weights[j] for j in active]),
+                        kernel_types=[cache.kernel_types[j] for j in active])
+
+        def assemble(distances):
+            if not active:
+                return params.new_zeros(distances[0].shape)
+            if len(active) != n:
+                distances = [distances[j] for j in active]
+            return composite_kernel_from_distances_pytorch(distances, **opts)
+
+        if profile:
+            matrices = 2 * len(cache.folds)
+            profile.terms['forward'] += matrices * len(active)
+            profile.terms['forward_skipped'] += matrices * (n - len(active))
+            if gradient and not defer_gradient:
+                profile.terms['bandwidth'] += matrices * len(active)
+                profile.terms['bandwidth_skipped'] += matrices * (n - len(active))
         rows = []
         for i, fold in enumerate(cache.folds):
-            train = composite_kernel_from_distances_pytorch(fold.train_distances, **opts)
-            train.diagonal().add_(alpha)
-            factor = torch.linalg.cholesky(train)
+            with profile.phase('train_kernel') if profile else nullcontext():
+                train = assemble(fold.train_distances)
+                train.diagonal().add_(alpha)
+            with profile.phase('cholesky') if profile else nullcontext():
+                factor = torch.linalg.cholesky(train)
             del train
-            c = torch.cholesky_solve(fold.y_train_transformed.reshape(-1, 1), factor).flatten()
-            val = composite_kernel_from_distances_pytorch(fold.validation_train_distances, **opts)
+            with profile.phase('primal_solve') if profile else nullcontext():
+                c = torch.cholesky_solve(fold.y_train_transformed.reshape(-1, 1), factor).flatten()
+            with profile.phase('validation_kernel') if profile else nullcontext():
+                val = assemble(fold.validation_train_distances)
             prediction, slope = _inverse_and_slope(fold.target_transformer, val @ c)
             error = prediction - fold.y_validation_torch.flatten()
             eps = 1e-4 * _fold_scale(fold) if epsilons is None else epsilons[i]
@@ -169,7 +208,8 @@ def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None, *, defer_gra
             if gradient:
                 g = (slope / error.numel()) * error / radius
                 # Reuse the primal factor for the adjoint, independent of parameter count.
-                v = torch.cholesky_solve((val.T @ g)[:, None], factor).flatten()
+                with profile.phase('adjoint_solve') if profile else nullcontext():
+                    v = torch.cholesky_solve((val.T @ g)[:, None], factor).flatten()
             del factor, val
             if gradient:
                 if adjoints is not None:
@@ -179,11 +219,14 @@ def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None, *, defer_gra
                         raise ValueError("Deferred gradients require adjoint storage")
                     rows.append(row)
                     continue
-                deriv = _contract(fold.validation_train_distances, g, c, gamma, weights, cache.kernel_types)
-                deriv -= _contract(fold.train_distances, v, c, gamma, weights, cache.kernel_types)
+                with profile.phase('gradient') if profile else nullcontext():
+                    deriv = _contract(fold.validation_train_distances, g, c, gamma, weights, cache.kernel_types, zero=zero)
+                    deriv -= _contract(fold.train_distances, v, c, gamma, weights, cache.kernel_types, zero=zero)
                 row = torch.cat((row, (-alpha * v.dot(c)).reshape(1), deriv))
             rows.append(row)
         values = torch.stack(rows).cpu().numpy()
+        if profile:
+            profile.collect()
     if not np.isfinite(values).all():
         raise FloatingPointError("Nonfinite G1 CV result.")
     return values[:, 0], values[:, 1].mean(), values[:, 2:].mean(axis=0)

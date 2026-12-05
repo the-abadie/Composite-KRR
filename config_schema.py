@@ -332,6 +332,8 @@ class KernelAlignmentConfig(ConfigModel):
 
 
 class ReportingConfig(ConfigModel):
+    search_profile: bool = Field(default=False, exclude_if=lambda v: not v,
+        description="Collect G4 phase timings and zero-weight work counters in search_summary.json.")
     kernel_contributions: bool = False
     contribution_bayesian_trials: NonnegativeInt | None = None
     plot_max_samples: PositiveInt = Field(default=20000, description="Maximum held-out rows in diagnostic plots; full predictions and metrics are always saved.")
@@ -372,6 +374,8 @@ class RunConfig(ConfigModel):
                 and 0 < contribution_trials < self.search.bayesian.rounds):
             raise ValueError("Contribution Bayesian trial cap must cover the configured number of rounds, or be zero.")
         g4 = (self.search.paired_optimizer or "").startswith("g4")
+        if self.reporting.search_profile and not g4:
+            raise ValueError("reporting.search_profile requires a G4 optimizer.")
         if g4 != (self.search.g4_budget is not None):
             raise ValueError("Specify search.g4_budget exactly for G4 searches.")
         if self.search.paired_optimizer in ("g4rescue", "g4h20") and self.search.g4_budget.alternative_restart:

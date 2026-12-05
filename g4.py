@@ -1,4 +1,5 @@
 """Convergence diagnostics and evaluation-limited multistart mixture search."""
+from contextlib import nullcontext
 from time import perf_counter
 from types import SimpleNamespace
 
@@ -76,20 +77,28 @@ def converged(pg, slope, gains):
             and len(gains) >= 2 and max(gains[-2:]) < GAIN_TOL)
 
 
-def deferred_gradient(cache, x, vectors):
+def deferred_gradient(cache, x, vectors, *, profile=None):
     """Contract cached adjoints only when a line search actually requests the Jacobian."""
     torch = require_torch()
     with torch.no_grad():
         n = cache.n_components
         params = vectors[0][0].new_tensor(x)
         alpha, gamma, weights = params[0].exp(), params[1:n+1].exp(), params[n+1:]
+        zero = np.asarray(x[n+1:]) == 0
+        if profile:
+            skipped = int(zero.sum())
+            profile.terms['bandwidth'] += 2 * len(vectors) * (n - skipped)
+            profile.terms['bandwidth_skipped'] += 2 * len(vectors) * skipped
         rows = []
         for fold, (c, g, v) in zip(cache.folds, vectors, strict=True):
             args = (gamma, weights, cache.kernel_types)
-            d = _contract(fold.validation_train_distances, g, c, *args)
-            d -= _contract(fold.train_distances, v, c, *args)
+            with profile.phase('gradient') if profile else nullcontext():
+                d = _contract(fold.validation_train_distances, g, c, *args, zero=zero)
+                d -= _contract(fold.train_distances, v, c, *args, zero=zero)
             rows.append(torch.cat(((-alpha * v.dot(c)).reshape(1), d)))
         grad = torch.stack(rows).mean(dim=0).cpu().numpy()
+        if profile:
+            profile.collect()
     if not np.isfinite(grad).all():
         raise FloatingPointError("Nonfinite G4 gradient")
     return grad
@@ -128,7 +137,8 @@ class Local:
     def jac(self, x):
         self.value(x)
         if self.grad is None:
-            self.grad = deferred_gradient(self.cache, self.last, self.vectors)/self.scale
+            self.grad = deferred_gradient(self.cache, self.last, self.vectors,
+                                          profile=self.search.profile)/self.scale
             self.grads += 1
             self.search.gradients += 1
             self.search.event('g4_gradient', trial=self.search.stage.n_trials, method=self.method,
@@ -202,6 +212,7 @@ class Search:
     def __init__(self, base, alpha_bounds, prior, legal, prefix, journal, clock):
         self.alpha_bounds, self.legal, self.prefix = alpha_bounds, legal, prefix
         self.journal, self.clock = journal, clock
+        self.profile = getattr(clock, 'profile', None)
         self.smoothing = [1e-4*_fold_scale(f) for f in base.folds]
         self.gradients = self.screens = 0
         self.best = SimpleNamespace(stage_name=clock.arm.upper(), best_score_=-np.inf,
@@ -224,7 +235,7 @@ class Search:
 
     def trial(self, cache, blocks, x, branch, cycle, method, vectors=None):
         errors, loss, _ = evaluate(cache, x, gradient=vectors is not None, epsilons=self.smoothing,
-                                   adjoints=vectors, defer_gradient=vectors is not None)
+                                   adjoints=vectors, defer_gradient=vectors is not None, profile=self.profile)
         n = len(blocks)
         params = dict(alpha=float(np.exp(x[0])), gammas=np.exp(x[1:n+1]).tolist(),
                       kernel_weights=x[n+1:].tolist(), kernel_types=list(cache.kernel_types),
@@ -275,9 +286,11 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         if not reuse:
             screened = search.best.best_params_
             diag = {}
-            mix, blocks, x = expand(cache, extras, screened, prefix, legal,
-                                    build_alternate, lambda: False, journal, cycle, search.smoothing,
-                                    diagnostics=diag)
+            profile = getattr(clock, 'profile', None)
+            with profile.phase('screen_inclusive') if profile else nullcontext():
+                mix, blocks, x = expand(cache, extras, screened, prefix, legal,
+                                        build_alternate, lambda: False, journal, cycle, search.smoothing,
+                                        diagnostics=diag, profile=profile)
             search.screens += 1
             search.gradients += 1
             pg = residual(diag['point'], diag['gradient']/scale, search.bounds(diag['blocks']))

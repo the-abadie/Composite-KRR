@@ -210,20 +210,29 @@ def _composite_kernel_torch(
     kernel_products=(),
     product_weights=(),
 ):
-    bases = _base_kernels_torch(X_left_blocks, X_right_blocks, components, torch=torch)
     if not kernel_products:
-        total = next(bases).mul_(float(components[0].kernel_weight))
-        for component in components[1:]:
-            total.add_(next(bases), alpha=float(component.kernel_weight))
+        total = None
+        for component, kernel in _base_kernels_torch(
+            X_left_blocks, X_right_blocks, components, torch=torch, skip_zero=True
+        ):
+            if total is None:
+                total = kernel.mul_(float(component.kernel_weight))
+            else:
+                total.add_(kernel, alpha=float(component.kernel_weight))
+            del kernel
+        if total is None:
+            return X_left_blocks[0].new_zeros((len(X_left_blocks[0]), len(X_right_blocks[0])))
         return total
+    # A base with zero additive weight can still be a product factor.
+    bases = _base_kernels_torch(X_left_blocks, X_right_blocks, components, torch=torch)
     return mix_kernel_terms(
-        bases,
+        (kernel for _, kernel in bases),
         [c.kernel_weight for c in components] + list(product_weights),
         kernel_products,
     )
 
 
-def _base_kernels_torch(X_left_blocks, X_right_blocks, components, *, torch):
+def _base_kernels_torch(X_left_blocks, X_right_blocks, components, *, torch, skip_zero=False):
     for component, X_left, X_right in zip(
         components,
         X_left_blocks,
@@ -235,7 +244,9 @@ def _base_kernels_torch(X_left_blocks, X_right_blocks, components, *, torch):
                 f"counts: {X_left.shape[1]} and {X_right.shape[1]}."
             )
 
-        yield _kernel_component_torch(
+        if skip_zero and component.kernel_weight == 0:
+            continue
+        yield component, _kernel_component_torch(
             X_left,
             X_right,
             component=component,
