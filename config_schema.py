@@ -283,9 +283,9 @@ class SearchConfig(ConfigModel):
 
 
 class DistanceCacheConfig(ConfigModel):
-    memory_options: list[Literal["active_set", "stream_validation", "tiled"]] = Field(
-        default_factory=list, exclude_if=lambda v: not v,
-        description="Opt-in exact G4 packed-cache memory strategies (K1, K2, K4).")
+    memory_options: list[Literal["active_set", "stream_validation", "tiled"]] | None = Field(
+        default=None, exclude_if=lambda v: v is None,
+        description="Omitted or null selects active_set for packed G4. An explicit list replaces the default. Use [] to disable all strategies.")
     enabled: bool = True
     storage: Literal["device", "host", "device_packed"] = Field(
         default="device", exclude_if=lambda value: value == "device",
@@ -371,6 +371,18 @@ class RunConfig(ConfigModel):
     execution: ExecutionConfig = Field(default_factory=ExecutionConfig)
     reporting: ReportingConfig = Field(default_factory=ReportingConfig)
     output: OutputConfig
+
+    @field_validator("execution")
+    @classmethod
+    def default_g4_memory(cls, execution, info):
+        # Resolve before freezing the JSON. Keep [] distinct from an omitted policy.
+        search = info.data.get("search")
+        cache = execution.distance_cache
+        if (search and (search.paired_optimizer or "").startswith("g4")
+                and cache.storage == "device_packed" and cache.memory_options is None):
+            cache = cache.model_copy(update={"memory_options": ["active_set"]})
+            return execution.model_copy(update={"distance_cache": cache})
+        return execution
 
     @field_validator("schema_version", mode="before")
     @classmethod

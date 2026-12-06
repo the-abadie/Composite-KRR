@@ -14,6 +14,27 @@ from run_config import KRRConfig, run
 OPTIONS = ["active_set", "stream_validation", "tiled"]
 
 
+class MemoryDefaultsTests(unittest.TestCase):
+    def test_resolved_policy_and_explicit_opt_out(self):
+        cfg = KRRConfig.from_mapping(dict(
+            descriptors=[dict(id="x", path="x.npy", kernel="rbf")],
+            target=dict(path="y.npy", normalization="standard"),
+            split=dict(mode="random", n_train=36, n_folds=3),
+            execution=dict(backend="pytorch", distance_cache=dict(storage="device_packed")),
+            output=dict(directory="out")))
+        key = "execution.distance_cache.memory_options"
+        self.assertNotIn("memory_options", cfg.spec.execution.distance_cache.model_dump())
+        g4 = cfg.with_overrides({"search.paired_optimizer": "g4h20", "search.g4_budget": {}})
+        for opts, expected in [(None, ["active_set"]), ([], []), (["tiled"], ["tiled"])]:
+            case = g4 if opts is None else g4.with_overrides({key: opts})
+            frozen = json.loads(case.resolved().canonical_json())
+            self.assertEqual(frozen["execution"]["distance_cache"]["memory_options"], expected)
+            self.assertEqual(KRRConfig.from_mapping(frozen).spec.execution.distance_cache.memory_options, expected)
+        self.assertNotEqual(g4.sha256(), g4.with_overrides({key: []}).sha256())
+        with self.assertRaises(ValueError):
+            cfg.with_overrides({key: ["active_set"]})
+
+
 @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
 class MemoryTests(unittest.TestCase):
     def test_direct_pack_and_median(self):

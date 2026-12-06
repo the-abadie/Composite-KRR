@@ -548,7 +548,7 @@ def run(configuration):
         configure_logging(resolved.spec.verbosity, log_path=output / "run.log")
         try:
             from composite_krr.cv_memory import using
-            with using(resolved.spec.execution.distance_cache.memory_options,
+            with using(resolved.spec.execution.distance_cache.memory_options or (),
                        resolved.spec.reporting.memory_profile, resolved.spec.execution.torch.device):
                 _execute(resolved.spec)
         except OSError:

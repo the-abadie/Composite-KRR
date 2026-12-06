@@ -662,7 +662,12 @@ stay dense. Additive CV scoring combines matching packed blocks at the configure
 precision and expands the combined kernel once per candidate batch for the dense
 solve. Product kernels and mixed layouts expand each packed descriptor as needed.
 
-G4 supports independent opt-in controls with packed storage. For example, a
+G4 (including H20) uses K1 by default with `device_packed` storage. The
+resolved configuration records `"memory_options": ["active_set"]`. Omitting
+the field or setting it to null selects the default. An explicit list replaces
+the default. Use `"memory_options": []` to reproduce the original resident
+cache with the current engine. Already frozen plans use their original source.
+K2 and K4 remain opt-in. For example, a
 combined run uses these settings in a structured configuration (merge with the
 existing execution and reporting fields).
 
@@ -690,7 +695,7 @@ existing execution and reporting fields).
   dependent. These remain exact float64 solves. Tiling can change rounding,
   which may change the optimizer trajectory.
 
-Omit the options for the original algorithm. `reporting.memory_profile` records
+`reporting.memory_profile` records
 CUDA allocated and reserved peaks in `run_metrics.json` under `runtime.cv_memory`,
 including the cache, bandwidth, Sobol, local refinement, screening, refit and
 evaluation intervals, plus transfer counters and a pre-expansion size estimate.
