@@ -422,6 +422,14 @@ and log `duplicate_stall` separately from convergence. Leave
 uses up to 32 Adam steps per initial start and 40 per expansion, while
 the rescue cycle allows up to 100 Adam steps.
 
+Set `search.g4_budget.safeguard_expansion` to `true` to protect H20's first
+Adam step when screening adds terms. If the full proposal fails to lower
+exact CV MAE, try fractions 0.1 down to 1e-10 along the same feasible segment.
+Stop after the first reversal following improvement, or hand off to SLSQP
+at the starting point if no fraction improves it. Probes use the existing
+Adam evaluation allowance and appear in `g4_expansion_step` journal events.
+Initial starts, later steps and duplicate stopping are unchanged. Default off.
+
 G4 scores 96 seeded Sobol points, refines 2–8 diverse starts independently,
 then reopens the best exact CV solution for each G3-style mixture expansion.
 Each local call ends on solver termination or its evaluation ceiling. Line

@@ -11,6 +11,29 @@ from run_config import KRRConfig, run
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
 class G4Tests(unittest.TestCase):
+    def test_expansion_backtracks_within_adam_allowance(self):
+        from unittest.mock import Mock, patch
+        from g4 import Local
+        start = np.array([0., 1., 0.])
+        for target, cap, expected in [(.025, 8, 1.), (.00025, 8, .01), (0., 4, None)]:
+            search = Mock(gradients=0)
+            search.bounds.return_value = np.array([[-2., 2.]])
+            search.best.best_score_ = -1.
+            def score(cache, blocks, x, *args):
+                self.assertAlmostEqual(x[1:].sum(), 1.)
+                self.assertGreaterEqual(min(x[1:]), 0.)
+                loss = 1. + (x[2]-target)**2
+                return loss, loss
+            search.trial.side_effect = score
+            local = Local(search, None, [], start, 1, 1, 5*cap)
+            with patch('g4.deferred_gradient', return_value=np.array([0., 1., -1.])):
+                local.adam(start, cap, safeguard=True)
+            event, = [c.kwargs for c in search.event.call_args_list if c.args[0]=='g4_expansion_step']
+            self.assertEqual(event['accepted_fraction'], expected)
+            self.assertAlmostEqual(local.best_x[2], target)
+            self.assertLessEqual(local.evals, cap)
+            self.assertEqual(search.trial.call_count, local.evals)
+
     def test_stationarity(self):
         from g4 import converged, residual
         bounds = np.array([[-2., 2.]])
@@ -116,7 +139,7 @@ class G4Tests(unittest.TestCase):
             local.slsqp = Mock(return_value='ok')
             local.run(start, rescue=rescue)
             if steps:
-                local.adam.assert_called_once_with(start, steps)
+                local.adam.assert_called_once_with(start, steps, safeguard=False)
             else:
                 local.adam.assert_not_called()
             local.slsqp.assert_called_once_with(local.best_x if steps else start)
@@ -137,6 +160,7 @@ class G4Tests(unittest.TestCase):
                     target=dict(path=str(root/'y.npy'), normalization='log_standard'),
                     split=dict(mode="random", n_train=36, n_folds=3),
                     search=dict(paired_optimizer=arm, g4_budget=dict(starts=2, initial_evaluations=12,
+                                                                    safeguard_expansion=arm == 'g4h20',
                                                                     alternative_restart=arm not in ('g4rescue','g4h20'),
                                                                     cycles=2, cycle_evaluations=16)),
                     execution=dict(backend="pytorch", n_jobs=1, torch=dict(device="cpu"),
@@ -154,6 +178,7 @@ class G4Tests(unittest.TestCase):
                                                g4rescue=({'adam','slsqp'} if any(e['event']=='g4_rescue'
                                                          for e in events) else {'slsqp'}))[arm])
                 if arm == 'g4h20':
+                    self.assertTrue(any(e['event']=='g4_expansion_step' for e in events))
                     for e in events:
                         if e['event']=='g4_switch':
                             self.assertEqual(e['adam_steps'], 3 if e['cycle'] else 2)

@@ -37,6 +37,16 @@ class MemoryDefaultsTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
 class MemoryTests(unittest.TestCase):
+    def test_diagonal_panels_use_lower_triangle(self):
+        from unittest.mock import patch
+        import torch
+        raw = torch.arange(49, dtype=torch.float64).reshape(7, 7)
+        with patch('composite_krr.torch_distances._euclidean_squared',
+                   side_effect=[raw[:4, :4].clone(), raw[4:, :].clone()]):
+            packed = direct_packed(np.ones((7, 2)), p=2, squared=True, block_size=4,
+                                   dtype='float64', device='cpu', panel_size=4)
+        self.assertTrue(torch.equal(packed.dense(), raw.tril(-1) + raw.tril(-1).T))
+
     def test_direct_pack_and_median(self):
         import torch
         from scipy.spatial.distance import cdist

@@ -100,5 +100,11 @@ def direct_packed(X, *, p, squared, block_size, dtype, device, panel_size=512):
             out.copy_(_euclidean_squared(x[start:stop], x[:stop], block_size, torch))
             if not squared:
                 out.sqrt_()
-        out[:, start:].fill_diagonal_(0.)
+        diagonal = out[:, start:]
+        diagonal.fill_diagonal_(0.)
+        if p == 2:
+            # GEMM may round opposite entries differently. The transposed
+            # Cholesky view and both adjoint triangles must agree.
+            lower = diagonal.tril(-1)
+            torch.add(lower, lower.T, out=diagonal)
     return result

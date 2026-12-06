@@ -133,6 +133,7 @@ class Local:
             mae, loss = self.search.trial(self.cache, self.blocks, x, self.branch, self.cycle,
                                           self.method, self.vectors)
             self.last, self.loss, self.grad = x, loss/self.scale, None
+            self.mae = mae
             self.evals += 1
             if not np.isfinite(mae):
                 # Give the line search a finite penalty pointing back to a
@@ -173,13 +174,40 @@ class Local:
                           options=dict(ftol=1e-12, gtol=1e-6, maxiter=self.limit, maxls=30))
         return str(result.message)
 
-    def adam(self, point, steps):
+    def expansion_step(self, start, proposal, steps):
+        """Probe the feasible Adam segment using only the warm-up allowance."""
+        initial = self.best_mae
+        attempts = []
+        accepted = None
+        for power in range(11):
+            if self.evals >= steps:
+                break
+            fraction = 10. ** -power
+            trial = proposal if power == 0 else start + fraction * (proposal - start)
+            previous = self.best_mae
+            self.value(trial)
+            attempts.append(dict(fraction=fraction, evaluation=self.evals,
+                                 mae=float(self.mae) if np.isfinite(self.mae) else None))
+            if self.best_mae < previous:
+                accepted = fraction
+                if power == 0:
+                    break
+            elif accepted is not None:
+                break
+        self.search.event('g4_expansion_step', branch=self.branch, cycle=self.cycle,
+                          initial_mae=initial, attempts=attempts, accepted_fraction=accepted,
+                          best_mae=self.best_mae)
+        return self.best_x.copy() if accepted is not None else None
+
+    def adam(self, point, steps, *, safeguard=False):
         self.method = 'adam'
         k = len(self.bounds)
         x = point.copy()
         m, v = np.zeros_like(x), np.zeros_like(x)
         rates = np.r_[np.full(k, .12), np.full(len(x)-k, .025)]
         for t in range(1, steps+1):
+            if safeguard and self.evals >= steps:
+                break
             grad = self.jac(x)
             if residual(x, grad, self.bounds) <= PG_TOL:
                 return 'projected_gradient'
@@ -192,9 +220,13 @@ class Local:
             x -= step*m/(1.-.9**t)
             x[:k] = np.clip(x[:k], *self.bounds.T)
             x[k:] = diagonal_simplex(x[k:], step[k:])
+            if safeguard and t == 1 and steps > 1:
+                x = self.expansion_step(point, x, steps)
+                if x is None:
+                    return 'expansion_no_gain'
         return 'step_limit'
 
-    def run(self, point, *, rescue=False):
+    def run(self, point, *, rescue=False, safeguard=False):
         arm = self.search.clock.arm
         try:
             if arm == 'g4a':
@@ -204,7 +236,7 @@ class Local:
             else:
                 if arm in ('g4h', 'g4h20') or rescue:
                     steps = max(1, self.limit//5) if arm == 'g4h20' else self.limit//2
-                    warmup = self.adam(point, steps)
+                    warmup = self.adam(point, steps, safeguard=safeguard)
                     self.search.event('g4_switch', branch=self.branch, cycle=self.cycle,
                                       reason=warmup, evaluations=self.evals, best_mae=self.best_mae,
                                       adam_steps=steps, rescue=rescue)
@@ -367,7 +399,8 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
                                  original=x, alternative=point)
             seen.setdefault((layout, tuple(point)), cycle)
         mark(f"refinement_{cycle}")
-        Local(search, mix, blocks, point, search.lead, cycle, budget.cycle_evaluations).run(point, rescue=rescue)
+        Local(search, mix, blocks, point, search.lead, cycle, budget.cycle_evaluations).run(
+            point, rescue=rescue, safeguard=bool(diag['added'] and getattr(budget, 'safeguard_expansion', False)))
         if not detect_duplicates or screened is not search.best.best_params_:
             del mix
         gains.append((before+search.best.best_score_)/scale)
