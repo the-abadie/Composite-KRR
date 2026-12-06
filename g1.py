@@ -14,6 +14,7 @@ from scipy.optimize import minimize
 from scipy.stats import qmc
 
 from composite_krr.packed_distances import PackedDistances
+from composite_krr.cv_memory import enabled, slabs
 from composite_krr.search_profile import SearchProfile
 from composite_krr.torch_runtime import require_torch
 from postprocess import attach_random_search_history
@@ -92,9 +93,45 @@ def _log_derivative(term, data, scale, family):
 
 
 def _contract(distances, left, right, gamma, weights, families, *, weights_only=False, zero=None):
+    # Contract one panel at a time. Distinct terms may alias the same geometry.
+    first = distances[0]
+    if not enabled("tiled") and not (enabled("stream_validation") and not isinstance(first, PackedDistances)
+                                     and first.device != left.device):
+        return _contract_block(distances, left, right, gamma, weights, families,
+                               weights_only=weights_only, zero=zero)
+    torch = require_torch()
+    dg, dp, dw = [], [], []
+    for j, (d, scale, weight, family) in enumerate(zip(distances, gamma, weights, families, strict=True)):
+        def tiles():
+            if isinstance(d, PackedDistances):
+                for a, b, panel in d.panel_views(d.values):
+                    outer = torch.outer(left[a:b], right[:b])
+                    if a:
+                        outer[:, :a].addcmul_(right[a:b, None], left[None, :a])
+                    yield panel, outer
+            else:
+                for a, tile in slabs(d, left.device):
+                    yield tile, torch.outer(left[a:a+len(tile)], right)
+        total = None
+        for data, outer in tiles():
+            value = _contract_block([data], left, right, [scale], [weight], [family],
+                                    weights_only=weights_only, zero=None if zero is None else [zero[j]],
+                                    outer_tile=outer)
+            total = value if total is None else total + value
+            del data, outer
+        dw.append(total[-1])
+        if not weights_only:
+            dg.append(total[0])
+            if len(total) == 3:
+                dp.append(total[1])
+    return torch.stack(dg + dp + dw)
+
+
+def _contract_block(distances, left, right, gamma, weights, families, *, weights_only=False,
+                    zero=None, outer_tile=None):
     """Contract left @ (dK/dtheta) @ right without storing a derivative bank."""
     torch = require_torch()
-    layouts = {}
+    layouts = {} if outer_tile is None else {None: outer_tile.flatten()}
     dw, dg, dp = [], [], []
     for d, scale, weight, family in zip(distances, gamma, weights, families, strict=True):
         if isinstance(d, PackedDistances):
@@ -204,11 +241,23 @@ def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None, *, defer_gra
                         weights=torch.stack([weights[j] for j in active]),
                         kernel_types=[cache.kernel_types[j] for j in active])
 
-        def assemble(distances):
+        def assemble(distances, *, validation=False):
             if not active:
                 return params.new_zeros(distances[0].shape)
             if len(active) != n:
                 distances = [distances[j] for j in active]
+            if validation and enabled("stream_validation"):
+                out = params.new_empty(distances[0].shape)
+                for j, d in enumerate(distances):
+                    for a, tile in slabs(d, params.device):
+                        target = out[a:a+len(tile)]
+                        term = radial_torch(tile, opts["gammas"][j], opts["kernel_types"][j])
+                        if j == 0:
+                            target.copy_(term.mul_(opts["weights"][j]))
+                        else:
+                            target.addcmul_(term, opts["weights"][j])
+                        del term
+                return out
             return composite_kernel_from_distances_pytorch(distances, **opts)
 
         if profile:
@@ -225,14 +274,19 @@ def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None, *, defer_gra
                 train.diagonal().add_(alpha)
             with profile.phase('cholesky') if profile else nullcontext():
                 try:
-                    factor = torch.linalg.cholesky(train)
+                    if enabled("tiled"):
+                        # The train Gram is symmetric. Use a column-major view for LAPACK/cuSOLVER.
+                        factor = train.T
+                        torch.linalg.cholesky(factor, out=factor)
+                    else:
+                        factor = torch.linalg.cholesky(train)
                 except torch.linalg.LinAlgError as exc:
                     raise FoldCholeskyError(i, str(exc)) from exc
             del train
             with profile.phase('primal_solve') if profile else nullcontext():
                 c = torch.cholesky_solve(fold.y_train_transformed.reshape(-1, 1), factor).flatten()
             with profile.phase('validation_kernel') if profile else nullcontext():
-                val = assemble(fold.validation_train_distances)
+                val = assemble(fold.validation_train_distances, validation=True)
             prediction, slope = _inverse_and_slope(fold.target_transformer, val @ c)
             error = prediction - fold.y_validation_torch.flatten()
             eps = 1e-4 * _fold_scale(fold) if epsilons is None else epsilons[i]

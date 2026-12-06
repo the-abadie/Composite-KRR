@@ -662,6 +662,44 @@ stay dense. Additive CV scoring combines matching packed blocks at the configure
 precision and expands the combined kernel once per candidate batch for the dense
 solve. Product kernels and mixed layouts expand each packed descriptor as needed.
 
+G4 supports independent opt-in controls with packed storage. For example, a
+combined run uses these settings in a structured configuration (merge with the
+existing execution and reporting fields).
+
+```json
+{
+  "execution": {
+    "distance_cache": {
+      "storage": "device_packed",
+      "memory_options": ["active_set", "stream_validation", "tiled"]
+    }
+  },
+  "reporting": {"memory_profile": true, "search_profile": true}
+}
+```
+
+* K1 (`active_set`) moves inactive base distances to CPU at expansion boundaries,
+  screens them on demand and restores admitted geometries before refinement.
+  The initial search still uses the entire base cache.
+* K2 (`stream_validation`) stores validation distances in pinned CPU RAM and
+  streams row slabs for forward and gradient calculations. Budget host memory
+  and PCIe time for all folds and admitted metrics.
+* K4 (`tiled`) constructs 512-row packed panels directly, samples bandwidths
+  in dense index order, contracts derivatives in tiles and reuses the symmetric
+  training Gram allocation for the Cholesky output. Solver scratch is backend
+  dependent. These remain exact float64 solves. Tiling can change rounding,
+  which may change the optimizer trajectory.
+
+Omit the options for the original algorithm. `reporting.memory_profile` records
+CUDA allocated and reserved peaks in `run_metrics.json` under `runtime.cv_memory`,
+including the cache, bandwidth, Sobol, local refinement, screening, refit and
+evaluation intervals, plus transfer counters and a pre-expansion size estimate.
+It resets CUDA allocator peak counters between intervals and retains their
+maximum in `runtime.gpus`. Use an isolated process per fit. These are PyTorch
+allocator measurements, excluding other processes and driver overhead.
+`reporting.search_profile` separately records operation timings in the search
+summary. The general host-storage mode below does not support paired G4.
+
 Exact PyTorch cross-validation keeps fold distances on the scoring device by
 default. When those caches strain VRAM, set `execution.distance_cache.storage`
 to `"host"`. The engine computes each block on the selected device, keeps the

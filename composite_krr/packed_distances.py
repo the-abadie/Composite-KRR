@@ -64,3 +64,41 @@ def pack_distances(matrix, panel_size=1024):
 
 def dense_distance(distance):
     return distance.dense() if isinstance(distance, PackedDistances) else distance
+
+
+def packed_sample(distance, max_values):
+    """Read exactly the row-major stride used by dense bandwidth estimation."""
+    from composite_krr.torch_runtime import require_torch
+    torch = require_torch()
+    n, panel = distance.shape[0], distance.panel_size
+    step = max(1, (n*n + max_values - 1) // max_values)
+    index = torch.arange(0, n*n, step, device=distance.device)
+    row, col = index // n, index % n
+    # Mirror off-diagonal panels only. Diagonal tiles are stored in full.
+    swap = (col // panel) > (row // panel)
+    i, j = torch.where(swap, col, row), torch.where(swap, row, col)
+    start = (i // panel) * panel
+    width = (start + panel).clamp_max_(n)
+    return distance.values[start * (start + panel) // 2 + (i - start) * width + j]
+
+
+def direct_packed(X, *, p, squared, block_size, dtype, device, panel_size=512):
+    """Build only lower panels, including the diagonal, for exact G4 metrics."""
+    from composite_krr.torch_distances import _euclidean_squared
+    from composite_krr.torch_runtime import as_torch_tensor, resolve_torch
+    torch, dtype, device = resolve_torch(dtype=dtype, device=device)
+    x = as_torch_tensor(X, torch=torch, device=device, dtype=dtype)
+    n = len(x)
+    if p not in (1, 2) or (squared and p != 2):
+        raise ValueError("Expected L1 or Euclidean distances")
+    length = sum(min(panel_size, n-i) * min(i+panel_size, n) for i in range(0, n, panel_size))
+    result = PackedDistances(x.new_empty(length), (n, n), panel_size)
+    for start, stop, out in result.panel_views(result.values):
+        if p == 1:
+            out.copy_(torch.cdist(x[start:stop], x[:stop], p=1))
+        else:
+            out.copy_(_euclidean_squared(x[start:stop], x[:stop], block_size, torch))
+            if not squared:
+                out.sqrt_()
+        out[:, start:].fill_diagonal_(0.)
+    return result

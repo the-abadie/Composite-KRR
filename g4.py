@@ -294,7 +294,10 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         exponents = np.tile(powers(cache.kernel_types), (len(points), 1))
         points = np.column_stack((points[:, :n+1], exponents, points[:, n+1:]))
         span = np.r_[span, np.ones(exponents.shape[1])]
+    from composite_krr.cv_memory import mark
+    mark("sobol")
     scores = [search.trial(cache, blocks, x, i, 0, 'sobol')[0] for i, x in enumerate(points)]
+    mark("initial_refinement")
     valid = np.flatnonzero(np.isfinite(scores))
     if len(valid) < budget.starts:
         raise FloatingPointError("Too few valid Sobol candidates for the requested starts.")
@@ -315,6 +318,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         # Search.trial replaces the incumbent dict only on strict CV improvement.
         reuse = detect_duplicates and screened is search.best.best_params_
         if not reuse:
+            mark(f"screen_{cycle}")
             screened = search.best.best_params_
             diag = {}
             profile = getattr(clock, 'profile', None)
@@ -362,6 +366,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
                                  seed=seed, blocks=blocks, families=mix.kernel_types,
                                  original=x, alternative=point)
             seen.setdefault((layout, tuple(point)), cycle)
+        mark(f"refinement_{cycle}")
         Local(search, mix, blocks, point, search.lead, cycle, budget.cycle_evaluations).run(point, rescue=rescue)
         if not detect_duplicates or screened is not search.best.best_params_:
             del mix

@@ -284,6 +284,8 @@ def _execute(spec):
                         "target_space": spec.search.target_space,
                         "search_config": spec.search.model_dump(mode="json")},
     )
+    from composite_krr.cv_memory import mark
+    mark("evaluation")
     time_end_training:float = stage_clock()
 
     time_log.info(f"Training completed in {time_dif(time_start_training, time_end_training)}.")
@@ -545,7 +547,10 @@ def run(configuration):
         write_immutable(output / "resolved_config.sha256", resolved.sha256() + "\n")
         configure_logging(resolved.spec.verbosity, log_path=output / "run.log")
         try:
-            _execute(resolved.spec)
+            from composite_krr.cv_memory import using
+            with using(resolved.spec.execution.distance_cache.memory_options,
+                       resolved.spec.reporting.memory_profile, resolved.spec.execution.torch.device):
+                _execute(resolved.spec)
         except OSError:
             logging.getLogger("CKRR").exception("Run failed with an operating-system error.")
             raise

@@ -7,7 +7,7 @@ import numpy as np
 from composite_krr.bandwidth import (
     _gamma_center_from_distance_medians, _gamma_centers_from_distance_cache, _positive_finite_median,
 )
-from composite_krr.packed_distances import dense_distance
+from composite_krr.cv_memory import enabled, set_resident
 
 FAMILIES = ("rbf", "laplacian", "matern32", "matern52", "rational_quadratic")
 MAX_TERMS = 16
@@ -38,12 +38,14 @@ def slopes(source, index, candidates, vectors, baseline):
     count = len(candidates)
     total = 0.
     for fold, (c, g, v) in zip(source.folds, vectors, strict=True):
-        def dot(dist, left):
+        def dot(dist, left, validation=False):
             # For host-staged candidates only the current matrix enters VRAM.
-            data = dist[index].to(device=c.device, dtype=c.dtype)
+            data = dist[index]
+            if not (validation and enabled("stream_validation")):
+                data = data.to(device=c.device, dtype=c.dtype)
             return _contract([data] * count, left, c, gammas, [0.] * count,
                              families, weights_only=True)
-        total = total + (dot(fold.validation_train_distances, g) - dot(fold.train_distances, v))
+        total = total + (dot(fold.validation_train_distances, g, True) - dot(fold.train_distances, v))
     result = (total / len(vectors)).cpu().numpy() - baseline
     if not np.isfinite(result).all():
         raise FloatingPointError("Nonfinite G3 directional derivative.")
@@ -92,7 +94,7 @@ def _stream_alternate(base, build, i, families, bounds, vectors, baseline):
         fold, = source.folds
         train, = fold.train_distances
         valid, = fold.validation_train_distances
-        medians.append(_positive_finite_median(dense_distance(train), device=valid.device))
+        medians.append(_positive_finite_median(train, device=train.device))
         staged.append(replace(fold, train_distances=[train.to(device="cpu", dtype=train.dtype)],
                               validation_train_distances=[valid.cpu()]))
         del source, fold, train, valid
@@ -114,6 +116,12 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
     for i in list(extras):
         if i not in needed:
             del extras[i]
+
+    if enabled("active_set"):
+        live_base = {i for i, f in active if not other_metric(base, i, f)}
+        for i in range(base.n_components):
+            if i not in live_base:
+                set_resident(base, i, False)
 
     def point():
         return np.r_[np.log(params[prefix+"alpha"]), np.log([r[2] for r in live]),
@@ -170,6 +178,8 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
             if len(extras) >= MAX_EXTRA_METRICS or expired():
                 continue
             extras[key] = build(i, family)
+        if enabled("active_set") and not other_metric(base, i, family):
+            set_resident(base, i, True)
         live.append((i, family, gamma, 0.))
         added.append((i, family))
     if diagnostics is not None:

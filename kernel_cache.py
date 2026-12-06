@@ -282,6 +282,9 @@ def build_distance_cache(
         pytorch_devices=pytorch_devices,
         n_folds=len(fold_metadata),
     )
+    if resolved_pytorch_devices and storage == "device_packed":
+        from composite_krr.cv_memory import estimate
+        estimate(fold_indices, len(names), dtype.itemsize, resolved_pytorch_devices[0], logger)
     logger.debug(
         "Estimated distance cache memory: %.2f MiB.",
         estimated_nbytes / (1024**2),
@@ -484,7 +487,11 @@ def build_component_fold_distance_cache(
                 component_index, perf_counter() - preprocessing_started)
 
     if normalize_distance_backend(distance_backend) == "pytorch":
-        train_distance = pairwise_self_lp_distance_pytorch(
+        from composite_krr.cv_memory import enabled, validation_host
+        from composite_krr.packed_distances import direct_packed
+        direct = storage == "device_packed" and enabled("tiled")
+        build = direct_packed if direct else pairwise_self_lp_distance_pytorch
+        train_distance = build(
             X_train,
             p=spec.p,
             squared=spec.squared,
@@ -492,7 +499,7 @@ def build_component_fold_distance_cache(
             dtype=dtype,
             device=pytorch_device,
         )
-        if storage == "device_packed":
+        if storage == "device_packed" and not direct:
             from composite_krr.packed_distances import pack_distances
             train_distance = pack_distances(train_distance)
         if storage == "host":
@@ -506,7 +513,9 @@ def build_component_fold_distance_cache(
             dtype=dtype,
             device=pytorch_device,
         )
-        if storage == "host":
+        if enabled("stream_validation"):
+            validation_train_distance = validation_host(validation_train_distance)
+        elif storage == "host":
             validation_train_distance = validation_train_distance.cpu()
     else:
         train_distance = pairwise_self_lp_distance(

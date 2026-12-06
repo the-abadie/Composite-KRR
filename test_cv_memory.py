@@ -1,0 +1,137 @@
+import importlib.util
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import numpy as np
+
+from composite_krr.cv_memory import using, enabled, set_resident, slabs
+from composite_krr.packed_distances import direct_packed, packed_sample
+from run_config import KRRConfig, run
+
+
+OPTIONS = ["active_set", "stream_validation", "tiled"]
+
+
+@unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
+class MemoryTests(unittest.TestCase):
+    def test_direct_pack_and_median(self):
+        import torch
+        from scipy.spatial.distance import cdist
+        from composite_krr.bandwidth import _positive_finite_median
+        x = np.random.default_rng(12).normal(size=(37, 9))
+        x[29] = x[1]
+        x[27] = x[0] + 1e-12
+        for p, squared, metric in [(1, False, "cityblock"), (2, True, "sqeuclidean")]:
+            d = direct_packed(x, p=p, squared=squared, block_size=7, dtype="float64",
+                              device="cpu", panel_size=8)
+            expected = d.dense()
+            np.testing.assert_allclose(expected, cdist(x, x, metric), atol=1e-13)
+            for limit in (3, 41, 169, 2000):
+                stride = int(np.ceil(len(x)**2/limit))
+                self.assertTrue(torch.equal(packed_sample(d, limit), expected.flatten()[::stride]))
+                with using(["tiled"]):
+                    self.assertEqual(_positive_finite_median(d, max_values=limit),
+                                     _positive_finite_median(expected, max_values=limit))
+
+    def test_stream_and_restore(self):
+        import torch
+        from types import SimpleNamespace
+        for device in ["cpu"] + (["cuda:0"] if torch.cuda.is_available() else []):
+            m = torch.arange(209, dtype=torch.float64).view(19, 11)
+            if device != "cpu":
+                m = m.pin_memory()
+            f = SimpleNamespace(train_distances=[m.to(device)], validation_train_distances=[m],
+                                y_train_transformed=torch.ones(1, device=device))
+            base = SimpleNamespace(folds=[f])
+            with using(OPTIONS, True):
+                set_resident(base, 0, False)
+                self.assertEqual(f.train_distances[0].device.type, "cpu")
+                set_resident(base, 0, True)
+                self.assertEqual(f.train_distances[0].device, torch.device(device))
+                self.assertTrue(torch.equal(f.train_distances[0].cpu(), m))
+                self.assertIs(f.validation_train_distances[0], m)
+                copies = [v.clone() for a, v in slabs(m, torch.device(device), 46)]
+                self.assertTrue(torch.equal(torch.cat(copies).cpu(), m))
+            self.assertFalse(enabled("tiled"))
+
+    def test_contractions(self):
+        import torch
+        from g1 import _contract
+        from composite_krr.packed_distances import pack_distances
+        rng = np.random.default_rng(3)
+        raw = torch.tensor(rng.normal(size=(27, 5)))
+        d = torch.cdist(raw, raw, compute_mode="donot_use_mm_for_euclid_dist").square()
+        names = ["power:1.5", "matern32", "matern52", "rational_quadratic", "rbf", "laplacian"]
+        for mat in [pack_distances(d, 6), d[:17]]:
+            args = ([mat]*6, raw[:mat.shape[0], 0], raw[:, 2], [.1]*6, [0., .2,.2,.2,.2,.2], names)
+            for kw in [dict(weights_only=True), dict(zero=[True]+[False]*5), {}]:
+                expected = _contract(*args, **kw)
+                with using(OPTIONS):
+                    torch.testing.assert_close(_contract(*args, **kw), expected, atol=1e-11, rtol=1e-11)
+
+    def test_matched_g4(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            x = np.random.default_rng(7).normal(size=(45, 4))
+            for key, a in (("x", x), ("z", x[:, :2]**2), ("y", np.sin(x[:, 0]) + .5*x[:, 1])):
+                np.save(root/f"{key}.npy", a)
+            for opts in [[], *([k] for k in OPTIONS), OPTIONS]:
+                out = root/("run_"+"_".join(opts))/'g4h20'/'seed_1'
+                cfg = KRRConfig.from_mapping(dict(seed=12,
+                    descriptors=[dict(id=k, path=str(root/f'{k}.npy'), kernel=f)
+                                 for k, f in [('x', 'rbf'), ('z', 'laplacian')]],
+                    target=dict(path=str(root/'y.npy'), normalization='standard'),
+                    split=dict(mode='random', n_train=36, n_folds=3),
+                    search=dict(paired_optimizer='g4h20', g4_budget=dict(starts=2, initial_evaluations=8,
+                        cycles=2, cycle_evaluations=10, metric_strategy="m4a")),
+                    execution=dict(backend='pytorch', n_jobs=1, torch=dict(device='cpu'),
+                                   distance_cache=dict(n_jobs=1, storage='device_packed', memory_options=opts)),
+                    reporting=dict(memory_profile=True, search_profile=True),
+                    output=dict(directory=str(out)), verbosity=0))
+                run(cfg)
+                r = json.loads((out/'run_metrics.json').read_text())
+                self.assertEqual(r["runtime"]["cv_memory"]["options"], sorted(opts))
+                y = np.load(out/'y_predictions.npy')
+                if not opts:
+                    control = y
+                else:
+                    np.testing.assert_allclose(y, control, atol=1e-7, rtol=1e-7)
+
+    def test_eviction_and_interval_high_water(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from composite_krr.cv_memory import mark, finish
+        import torch
+
+        class Distance:
+            nbytes = 96
+            dtype = torch.float64
+
+            def __init__(self, device):
+                self.device = device
+
+            def to(self, *, device, dtype):
+                assert dtype == self.dtype
+                return Distance(device)
+
+        gpu = torch.device("cuda:0")
+        f = SimpleNamespace(train_distances=[Distance(gpu)], validation_train_distances=[Distance(gpu)],
+                            y_train_transformed=Distance(gpu))
+        base = SimpleNamespace(folds=[f])
+        cuda = Mock()
+        cuda.mem_get_info.return_value = (300, 500)
+        cuda.max_memory_allocated.side_effect = [200, 100]
+        cuda.max_memory_reserved.side_effect = [230, 320]
+        runtime = {"gpus": [{"index": 0, "peak_allocated_bytes": 100}]}
+        with using(["active_set"], True, gpu), patch.object(torch, "cuda", cuda):
+            mark("refit")
+            set_resident(base, 0, False)
+            self.assertEqual(f.train_distances[0].device.type, "cpu")
+            set_resident(base, 0, True)
+            self.assertEqual(f.validation_train_distances[0].device, gpu)
+            finish(runtime)
+        self.assertEqual(runtime["gpus"][0]["peak_allocated_bytes"], 200)
+        self.assertEqual(runtime["gpus"][0]["peak_reserved_bytes"], 320)
+        self.assertEqual(runtime["cv_memory"]["counters"], {"evicted_bytes": 192, "restored_bytes": 192})

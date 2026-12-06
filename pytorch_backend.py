@@ -121,6 +121,7 @@ def _fold_distance_cache_to_pytorch(
     torch,
 ) -> TorchFoldDistanceCache:
     y_validation = as_target_matrix(fold.y_validation, dtype=float)
+    from composite_krr.cv_memory import enabled
     distance_device = "cpu" if fold.storage == "host" else device
     return TorchFoldDistanceCache(
         fold_id=fold.fold_id,
@@ -138,7 +139,7 @@ def _fold_distance_cache_to_pytorch(
             as_torch_tensor(
                 distance,
                 torch=torch,
-                device=distance_device,
+                device="cpu" if enabled("stream_validation") else distance_device,
                 dtype=dtype,
             )
             for distance in fold.validation_train_distances

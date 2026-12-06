@@ -81,7 +81,7 @@ def _gamma_centers_from_distance_cache(
             # A Torch scoring fold knows the compute device even when its
             # distances live in host RAM. Only the sampled values need moving.
             device = getattr(getattr(fold, "y_validation_torch", None), "device", None)
-            median = _positive_finite_median(dense_distance(distance), device=device)
+            median = _positive_finite_median(distance, device=device)
             if np.isfinite(median) and median > 0:
                 medians.append(median)
         centers.append(_gamma_center_from_distance_medians(medians, legal_bounds))
@@ -189,6 +189,10 @@ def _gamma_center_from_distance_medians(
 
 
 def _positive_finite_median(values, *, max_values: int = 2_000_000, device=None) -> float:
+    from composite_krr.cv_memory import enabled
+    from composite_krr.packed_distances import PackedDistances, packed_sample
+    if isinstance(values, PackedDistances):
+        values = packed_sample(values, max_values) if enabled("tiled") else dense_distance(values)
     if _is_torch_tensor(values):
         return _positive_finite_median_torch(values, max_values=max_values, device=device)
 

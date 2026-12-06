@@ -649,6 +649,8 @@ def staged_random_search_cv(
         regressor = extract_regressor(estimator)
         n_terms = kernel_term_count(regressor, n_components)
         using_nystrom = is_nystrom_regressor(regressor)
+        from composite_krr.cv_memory import mark
+        mark("cache")
         if use_distance_cache:
             time_cache_start: float = stage_clock()
             if using_nystrom:
@@ -718,6 +720,7 @@ def staged_random_search_cv(
             time_cache_end = 0.0
             cache_timing_label = "Distance Matrix Pre-Caching (Skipped)"
 
+        mark("bandwidth")
         time_gamma_start = stage_clock()
         component_gamma_bounds = _as_component_bounds(gamma_bounds, n_components)
         gamma_prior_bounds = estimate_gamma_bounds(
@@ -784,6 +787,7 @@ def staged_random_search_cv(
                                  component_gamma_bounds, random_state, prefix, journal, search_clock,
                                  build_alternate=build_alternate)
                 search_clock.finish(journal)
+                mark("refit")
                 timings = [(time_cache_start, time_cache_end, cache_timing_label),
                            (time_gamma_start, time_gamma_end, "Training: Bandwidth Prior Estimation"),
                            (start, stage_clock(), f"Training: {stage.stage_name} search")]

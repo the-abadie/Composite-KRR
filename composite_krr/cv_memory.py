@@ -1,0 +1,161 @@
+"""Run-scoped exact G4 cache policy and optional CUDA high-water marks."""
+from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+
+from composite_krr.torch_runtime import require_torch
+
+
+@dataclass
+class Policy:
+    options: frozenset = frozenset()
+    profile: bool = False
+    phases: list = field(default_factory=list)
+    counters: Counter = field(default_factory=Counter)
+    phase: str = "setup"
+    stream: object = None
+    device: object = None
+    estimate: dict = field(default_factory=dict)
+
+    def mark(self, following):
+        if not self.profile:
+            return
+        torch = require_torch()
+        if torch.cuda.is_available() and str(self.device) != 'cpu':
+            cuda = torch.cuda
+            index = torch.device(self.device or 'cuda').index
+            device = cuda.current_device() if index is None else index
+            free, total = cuda.mem_get_info(device)
+            self.phases.append(dict(phase=self.phase, device=device,
+                peak_allocated_bytes=cuda.max_memory_allocated(device),
+                peak_reserved_bytes=cuda.max_memory_reserved(device),
+                end_allocated_bytes=cuda.memory_allocated(device),
+                free_bytes=free, total_bytes=total))
+            cuda.reset_peak_memory_stats(device)
+        self.phase = following
+
+    def report(self):
+        return dict(options=sorted(self.options), phases=self.phases, counters=dict(self.counters),
+                    initial_estimate=self.estimate)
+
+
+_current = ContextVar("cv_memory", default=None)
+
+
+@contextmanager
+def using(options, profile=False, device=None):
+    policy = Policy(frozenset(options), profile, device=None if device == 'auto' else device)
+    token = _current.set(policy)
+    try:
+        yield policy
+    finally:
+        _current.reset(token)
+
+
+def enabled(option):
+    policy = _current.get()
+    return policy is not None and option in policy.options
+
+
+def mark(phase):
+    policy = _current.get()
+    if policy is not None:
+        policy.mark(phase)
+
+
+def count(key, value):
+    policy = _current.get()
+    if policy is not None and policy.profile:
+        policy.counters[key] += value
+
+
+def finish(runtime):
+    policy = _current.get()
+    if policy is None or not policy.profile:
+        return
+    policy.mark("done")
+    runtime["cv_memory"] = policy.report()
+    # Preserve the whole-run high-water marks across interval resets.
+    for gpu in runtime["gpus"]:
+        for key in ("peak_allocated_bytes", "peak_reserved_bytes"):
+            gpu[key] = max([gpu.get(key, 0)] + [p[key] for p in policy.phases if p["device"] == gpu["index"]])
+
+
+def estimate(folds, components, itemsize, device, logger):
+    """Initial resident distances plus a dense solve allowance, before expansion."""
+    policy = _current.get()
+    if policy is None or policy.estimate or not (policy.profile or enabled("tiled")):
+        return
+    panel = 512 if enabled("tiled") else 1024
+    train = valid = largest = 0
+    for x, y in folds:
+        n = len(x)
+        train += sum(min(panel, n-i) * min(i+panel, n) for i in range(0, n, panel))
+        valid += n * len(y)
+        largest = max(largest, n*n)
+    resident = components * itemsize * (train + (0 if enabled("stream_validation") else valid))
+    workspace = 2 * largest * itemsize
+    policy.estimate = dict(resident_bytes=resident, solve_allowance_bytes=workspace,
+                           validation_bytes=valid * components * itemsize)
+    if device.type == "cuda":
+        free, _ = require_torch().cuda.mem_get_info(device)
+        policy.estimate["free_bytes"] = free
+        if resident + workspace > free:
+            logger.warning("Estimated initial packed cache plus solve allowance exceeds free GPU memory.")
+    logger.info("Initial packed CV estimate before expansion: %s", policy.estimate)
+
+
+def set_resident(base, index, resident):
+    """Move a base geometry only at screen boundaries, before aliasing its live terms."""
+    for fold in base.folds:
+        banks = [fold.train_distances]
+        if not enabled("stream_validation"):
+            banks.append(fold.validation_train_distances)
+        for bank in banks:
+            d = bank[index]
+            device = fold.y_train_transformed.device if resident else require_torch().device("cpu")
+            if d.device != device:
+                count("restored_bytes" if resident else "evicted_bytes", d.nbytes)
+                bank[index] = d.to(device=device, dtype=d.dtype)
+
+
+def validation_host(data):
+    if data.device.type == "cpu":
+        return data
+    # Synchronous D2H before the producer releases this cache entry.
+    return require_torch().empty_like(data, device="cpu", pin_memory=True).copy_(data)
+
+
+def slabs(matrix, device, elements=2**22):
+    """Yield contiguous row slabs. Two bounded slots overlap pinned H2D with computation."""
+    torch = require_torch()
+    rows = max(1, elements // max(1, matrix.shape[1]))
+    if matrix.device == device:
+        for start in range(0, len(matrix), rows):
+            yield start, matrix[start:start+rows]
+        return
+    policy = _current.get()
+    compute = torch.cuda.current_stream(device)
+    if policy.stream is None:
+        policy.stream = torch.cuda.Stream(device=device)
+    copy = policy.stream
+    slots = [torch.empty_like(matrix[:rows], device=device) for _ in range(2)]
+    copy.wait_stream(compute)
+    consumed = [None, None]
+    try:
+        for i, start in enumerate(range(0, len(matrix), rows)):
+            k = i % 2
+            src = matrix[start:start+rows]
+            tile = slots[k][:len(src)]
+            with torch.cuda.stream(copy):
+                if consumed[k] is not None:
+                    copy.wait_event(consumed[k])
+                tile.copy_(src, non_blocking=True)
+                ready = copy.record_event()
+            compute.wait_event(ready)
+            count("streamed_bytes", src.nbytes)
+            yield start, tile
+            consumed[k] = compute.record_event()
+    finally:
+        compute.wait_stream(copy)

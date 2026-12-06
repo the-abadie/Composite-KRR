@@ -283,6 +283,9 @@ class SearchConfig(ConfigModel):
 
 
 class DistanceCacheConfig(ConfigModel):
+    memory_options: list[Literal["active_set", "stream_validation", "tiled"]] = Field(
+        default_factory=list, exclude_if=lambda v: not v,
+        description="Opt-in exact G4 packed-cache memory strategies (K1, K2, K4).")
     enabled: bool = True
     storage: Literal["device", "host", "device_packed"] = Field(
         default="device", exclude_if=lambda value: value == "device",
@@ -339,6 +342,8 @@ class KernelAlignmentConfig(ConfigModel):
 
 
 class ReportingConfig(ConfigModel):
+    memory_profile: bool = Field(default=False, exclude_if=lambda v: not v,
+        description="Record G4 CUDA interval peaks and cache transfer bytes in runtime.cv_memory.")
     search_profile: bool = Field(default=False, exclude_if=lambda v: not v,
         description="Collect G4 phase timings and zero-weight work counters in search_summary.json.")
     kernel_contributions: bool = False
@@ -381,6 +386,12 @@ class RunConfig(ConfigModel):
                 and 0 < contribution_trials < self.search.bayesian.rounds):
             raise ValueError("Contribution Bayesian trial cap must cover the configured number of rounds, or be zero.")
         g4 = (self.search.paired_optimizer or "").startswith("g4")
+        options = self.execution.distance_cache.memory_options
+        if options and (not g4 or self.execution.distance_cache.storage != "device_packed"
+                        or len(set(options)) != len(options)):
+            raise ValueError("Use distinct memory_options with G4 and device_packed storage.")
+        if self.reporting.memory_profile and not g4:
+            raise ValueError("reporting.memory_profile requires a G4 optimizer.")
         if self.reporting.search_profile and not g4:
             raise ValueError("reporting.search_profile requires a G4 optimizer.")
         if g4 != (self.search.g4_budget is not None):
