@@ -526,6 +526,9 @@ def build_component_fold_distance_cache(
         if storage == "device_packed" and not direct:
             from composite_krr.packed_distances import pack_distances
             train_distance = pack_distances(train_distance)
+        if enabled("float32_storage"):
+            from composite_krr.torch_runtime import require_torch
+            train_distance = train_distance.to(device=train_distance.device, dtype=require_torch().float32)
         if storage == "host":
             train_distance = train_distance.cpu()
         validation_train_distance = pairwise_cross_lp_distance_pytorch(
@@ -537,6 +540,8 @@ def build_component_fold_distance_cache(
             dtype=dtype,
             device=pytorch_device,
         )
+        if enabled("float32_storage"):
+            validation_train_distance = validation_train_distance.float()
         if enabled("stream_validation"):
             validation_train_distance = validation_host(validation_train_distance)
         elif storage == "host":

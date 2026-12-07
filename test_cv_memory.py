@@ -37,6 +37,27 @@ class MemoryDefaultsTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
 class MemoryTests(unittest.TestCase):
+    def test_validation_budget_counts_aliases_once_and_restores_after_pruning(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from composite_krr.cv_memory import balance_validation
+        import torch
+        gpu = torch.device("cuda:0")
+        def matrix(device):
+            return SimpleNamespace(device=device, nbytes=100, to=matrix)
+        fold = SimpleNamespace(train_distances=[matrix(gpu), matrix(gpu)],
+                               validation_train_distances=[matrix(gpu), matrix(gpu)],
+                               y_train_transformed=matrix(gpu))
+        base = SimpleNamespace(folds=[fold])
+        with using(["active_set"], True, resident_cache_gib=300 / 2**30) as policy, patch(
+                "composite_krr.cv_memory.validation_host", side_effect=lambda m: matrix(torch.device("cpu"))):
+            balance_validation([(base, 0), (base, 1), (base, 1)])
+            self.assertEqual([v.device.type for v in fold.validation_train_distances], ["cpu", "cuda"])
+            balance_validation([(base, 0)])
+            self.assertEqual(fold.validation_train_distances[0].device, gpu)
+            self.assertEqual(policy.counters["validation_offloaded_bytes"], 100)
+            self.assertEqual(policy.counters["validation_restored_bytes"], 100)
+
     def test_diagonal_panels_use_lower_triangle(self):
         from unittest.mock import patch
         import torch
@@ -108,7 +129,7 @@ class MemoryTests(unittest.TestCase):
             x = np.random.default_rng(7).normal(size=(45, 4))
             for key, a in (("x", x), ("z", x[:, :2]**2), ("y", np.sin(x[:, 0]) + .5*x[:, 1])):
                 np.save(root/f"{key}.npy", a)
-            for opts in [[], *([k] for k in OPTIONS), OPTIONS]:
+            for opts in [[], *([k] for k in OPTIONS), OPTIONS, ["active_set", "float32_storage"]]:
                 out = root/("run_"+"_".join(opts))/'g4h20'/'seed_1'
                 cfg = KRRConfig.from_mapping(dict(seed=12,
                     descriptors=[dict(id=k, path=str(root/f'{k}.npy'), kernel=f)
@@ -127,6 +148,10 @@ class MemoryTests(unittest.TestCase):
                 y = np.load(out/'y_predictions.npy')
                 if not opts:
                     control = y
+                elif "float32_storage" in opts:
+                    self.assertTrue(np.isfinite(y).all())
+                    self.assertEqual(r["runtime"]["cv_memory"]["initial_estimate"]["resident_bytes"],
+                                     2 * 3 * (24*24 + 24*12) * 4)
                 else:
                     np.testing.assert_allclose(y, control, atol=1e-7, rtol=1e-7)
 

@@ -123,15 +123,16 @@ def _fold_distance_cache_to_pytorch(
     y_validation = as_target_matrix(fold.y_validation, dtype=float)
     from composite_krr.cv_memory import enabled
     distance_device = "cpu" if fold.storage == "host" else device
+    stored_dtype = torch.float32 if enabled("float32_storage") else dtype
     return TorchFoldDistanceCache(
         fold_id=fold.fold_id,
         train_distances=[
-            distance.to(device=distance_device, dtype=dtype) if isinstance(distance, PackedDistances)
+            distance.to(device=distance_device, dtype=stored_dtype) if isinstance(distance, PackedDistances)
             else as_torch_tensor(
                 distance,
                 torch=torch,
                 device=distance_device,
-                dtype=dtype,
+                dtype=stored_dtype,
             )
             for distance in fold.train_distances
         ],
@@ -140,7 +141,7 @@ def _fold_distance_cache_to_pytorch(
                 distance,
                 torch=torch,
                 device="cpu" if enabled("stream_validation") else distance_device,
-                dtype=dtype,
+                dtype=stored_dtype,
             )
             for distance in fold.validation_train_distances
         ],
@@ -221,9 +222,8 @@ def composite_kernel_from_distances_pytorch(
         out = first_distance.unpack(packed.squeeze(1))
     else:
         # Stream host or mixed-layout distances one block at a time.
-        blocks = (dense_distance(d) for d in distances) if first_distance.device == device else (
-            dense_distance(d).to(device, non_blocking=True) for d in distances
-        )
+        from composite_krr.cv_memory import compute_matrix
+        blocks = (compute_matrix(dense_distance(d), device) for d in distances)
         if additive:
             out = _additive_kernel(blocks, gammas, weights, torch, kernel_types)
         else:

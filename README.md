@@ -849,6 +849,22 @@ existing execution and reporting fields).
   dependent. These remain exact float64 solves. Tiling can change rounding,
   which may change the optimizer trajectory.
 
+For packed G4, two additional CV memory experiments are available.
+
+* M1 uses `execution.distance_cache.resident_cache_gib` with `active_set`.
+  For example, `26.6` sets a soft 26.6 GiB budget for active distances across
+  folds. Training distances stay on the GPU. At expansion boundaries, the
+  most frequently used validation geometries take priority. Excess validation
+  matrices move to pinned host memory and return one matrix at a time during
+  scoring and differentiation. Allow headroom for initial construction,
+  transient admissions, screening, staging and solver workspace. The training
+  cache alone may exceed the budget. Omit `stream_validation` with this policy.
+* M2 uses `execution.distance_cache.memory_options = ["active_set", "float32_storage"]`.
+  Distances are computed in float64, stored in float32 and promoted for radial
+  evaluation and differentiation. This quantizes the CV inputs and can change
+  conditioning and search trajectories. Use float64 execution for the solve
+  and final refit.
+
 `reporting.memory_profile` records
 CUDA allocated and reserved peaks in `run_metrics.json` under `runtime.cv_memory`,
 including the cache, bandwidth, Sobol, local refinement, screening, refit and

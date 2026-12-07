@@ -561,7 +561,8 @@ def run(configuration):
         try:
             from composite_krr.cv_memory import using
             with using(resolved.spec.execution.distance_cache.memory_options or (),
-                       resolved.spec.reporting.memory_profile, resolved.spec.execution.torch.device):
+                       resolved.spec.reporting.memory_profile, resolved.spec.execution.torch.device,
+                       resident_cache_gib=resolved.spec.execution.distance_cache.resident_cache_gib):
                 _execute(resolved.spec)
         except Exception:
             logging.getLogger("CKRR").exception("Run failed.")

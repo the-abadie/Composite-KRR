@@ -17,6 +17,7 @@ class Policy:
     stream: object = None
     device: object = None
     estimate: dict = field(default_factory=dict)
+    budget_bytes: int | None = None
 
     def mark(self, following):
         if not self.profile:
@@ -44,8 +45,10 @@ _current = ContextVar("cv_memory", default=None)
 
 
 @contextmanager
-def using(options, profile=False, device=None):
-    policy = Policy(frozenset(options), profile, device=None if device == 'auto' else device)
+def using(options, profile=False, device=None, *, resident_cache_gib=None):
+    budget = None if resident_cache_gib is None else int(resident_cache_gib * 2**30)
+    policy = Policy(frozenset(options), profile, device=None if device == 'auto' else device,
+                    budget_bytes=budget)
     token = _current.set(policy)
     try:
         yield policy
@@ -94,10 +97,11 @@ def estimate(folds, components, itemsize, device, logger):
         train += sum(min(panel, n-i) * min(i+panel, n) for i in range(0, n, panel))
         valid += n * len(y)
         largest = max(largest, n*n)
-    resident = components * itemsize * (train + (0 if enabled("stream_validation") else valid))
+    stored = 4 if enabled("float32_storage") else itemsize
+    resident = components * stored * (train + (0 if enabled("stream_validation") else valid))
     workspace = 2 * largest * itemsize
     policy.estimate = dict(resident_bytes=resident, solve_allowance_bytes=workspace,
-                           validation_bytes=valid * components * itemsize)
+                           validation_bytes=valid * components * stored)
     if device.type == "cuda":
         free, _ = require_torch().cuda.mem_get_info(device)
         policy.estimate["free_bytes"] = free
@@ -127,6 +131,47 @@ def validation_host(data):
         return data
     # Synchronous D2H before the producer releases this cache entry.
     return require_torch().empty_like(data, device="cpu", pin_memory=True).copy_(data)
+
+
+def balance_validation(sources):
+    """Place whole validation geometries before creating aliased mixture views."""
+    policy = _current.get()
+    if policy is None or policy.budget_bytes is None:
+        return
+    uses = Counter()
+    banks = {}
+    for cache, index in sources:
+        key = (id(cache), index)
+        uses[key] += 1
+        banks[key] = cache.folds
+    train_bytes = sum(f.train_distances[i].nbytes for (_, i), folds in banks.items() for f in folds)
+    available = policy.budget_bytes - train_bytes
+    # Stable ties favor the incumbent and avoid moving frequently reused matrices.
+    moves = []
+    for key, _ in uses.most_common():
+        _, i = key
+        folds = banks[key]
+        size = sum(f.validation_train_distances[i].nbytes for f in folds)
+        keep = size <= available
+        if keep:
+            available -= size
+        for f in folds:
+            device = f.y_train_transformed.device
+            matrix = f.validation_train_distances[i]
+            if device.type == "cuda" and (matrix.device == device) != keep:
+                moves.append((keep, f, i, device))
+    for keep, fold, i, device in sorted(moves, key=lambda move: move[0]):
+        matrix = fold.validation_train_distances[i]
+        count("validation_restored_bytes" if keep else "validation_offloaded_bytes", matrix.nbytes)
+        fold.validation_train_distances[i] = matrix.to(device) if keep else validation_host(matrix)
+
+
+def compute_matrix(matrix, device):
+    """Stage one validation matrix while retaining the original reduction order."""
+    if matrix.device == device:
+        return matrix
+    count("streamed_bytes", matrix.nbytes)
+    return matrix.to(device, non_blocking=True)
 
 
 def slabs(matrix, device, elements=2**22):

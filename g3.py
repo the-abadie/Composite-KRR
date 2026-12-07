@@ -8,7 +8,7 @@ import numpy as np
 from composite_krr.bandwidth import (
     _gamma_center_from_distance_medians, _gamma_centers_from_distance_cache, _positive_finite_median,
 )
-from composite_krr.cv_memory import enabled, set_resident
+from composite_krr.cv_memory import balance_validation, enabled, set_resident
 
 FAMILIES = ("rbf", "laplacian", "matern32", "matern52", "rational_quadratic")
 MAX_TERMS = 16
@@ -37,10 +37,14 @@ def other_metric(base, block, family):
     return metric_of(family) != metric_of(base.kernel_types[block])
 
 
+def _sources(base, extras, terms):
+    return [(extras[i, metric_of(family)], 0) if other_metric(base, i, family) else (base, i)
+            for i, family in terms]
+
+
 def view(base, extras, terms):
     """Alias packed fold distances by descriptor and metric, including repeated terms."""
-    sources = [(extras[i, metric_of(family)], 0) if other_metric(base, i, family) else (base, i)
-               for i, family in terms]
+    sources = _sources(base, extras, terms)
     folds = []
     for j, fold in enumerate(base.folds):
         folds.append(replace(fold,
@@ -280,6 +284,10 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
     def current(terms):
         return view(base, extras, [(i, f) for i, f, _, _ in terms])
 
+    def rebalance():
+        balance_validation(_sources(base, extras, [(i, f) for i, f, _, _ in live]))
+
+    rebalance()
     vectors = []
     x = point(live)
     errors, smooth_loss, gradient = evaluate(current(live), x, epsilons=epsilons, adjoints=vectors, profile=profile)
@@ -339,9 +347,11 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
             if len(extras) >= metric_limit or expired():
                 continue
             extras[key] = build(i, family)
-        if enabled("active_set") and not other_metric(base, i, family):
+        if enabled("active_set") and not other_metric(base, i, family) and i not in live_base:
             set_resident(base, i, True)
+            live_base.add(i)
         live.append((i, family, gamma, 0.))
+        rebalance()
         admitted_profiles.add(profile_key)
         added.append((i, family))
         admitted_slopes.append(slope)

@@ -646,7 +646,8 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         exponents = np.tile(powers(cache.kernel_types), (len(points), 1))
         points = np.column_stack((points[:, :n+1], exponents, points[:, n+1:]))
         span = np.r_[span, np.ones(exponents.shape[1])]
-    from composite_krr.cv_memory import mark
+    from composite_krr.cv_memory import balance_validation, mark
+    balance_validation((cache, i) for i in blocks)
     logger.info("%s | 96 Sobol candidates | %d starts | up to %d cycles",
                 clock.arm.upper(), budget.starts, budget.cycles)
     mark("sobol")

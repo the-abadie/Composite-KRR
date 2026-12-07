@@ -298,7 +298,9 @@ class SearchConfig(ConfigModel):
 
 
 class DistanceCacheConfig(ConfigModel):
-    memory_options: list[Literal["active_set", "stream_validation", "tiled"]] | None = Field(
+    resident_cache_gib: float | None = Field(default=None, gt=0, allow_inf_nan=False,
+        exclude_if=lambda v: v is None, description="Soft GPU distance budget in GiB. Offload validation geometries by reuse at G4 screening boundaries.")
+    memory_options: list[Literal["active_set", "stream_validation", "tiled", "float32_storage"]] | None = Field(
         default=None, exclude_if=lambda v: v is None,
         description="Omitted or null selects active_set for packed G4. An explicit list replaces the default. Use [] to disable all strategies.")
     enabled: bool = True
@@ -414,6 +416,10 @@ class RunConfig(ConfigModel):
             raise ValueError("Contribution Bayesian trial cap must cover the configured number of rounds, or be zero.")
         g4 = (self.search.paired_optimizer or "").startswith("g4")
         options = self.execution.distance_cache.memory_options
+        if self.execution.distance_cache.resident_cache_gib is not None:
+            if (not g4 or self.execution.distance_cache.storage != "device_packed"
+                    or options is not None and ("active_set" not in options or "stream_validation" in options)):
+                raise ValueError("resident_cache_gib requires packed G4 with active_set and without stream_validation.")
         if options and (not g4 or self.execution.distance_cache.storage != "device_packed"
                         or len(set(options)) != len(options)):
             raise ValueError("Use distinct memory_options with G4 and device_packed storage.")

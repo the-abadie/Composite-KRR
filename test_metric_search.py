@@ -100,6 +100,21 @@ class MetricTorchTests(unittest.TestCase):
         vectors = []
         _, _, grad = evaluate(cache,p,adjoints=vectors)
         np.testing.assert_allclose(deferred_gradient(cache,p,vectors), grad, atol=1e-10)
+        from dataclasses import replace
+        from composite_krr.cv_memory import using
+        def stored(dtype):
+            return replace(cache, folds=[replace(fold,
+                train_distances=[d.to(device=d.device, dtype=dtype) for d in fold.train_distances],
+                validation_train_distances=[d.to(dtype) for d in fold.validation_train_distances])])
+        compact = stored(torch.float32)
+        with using(["float32_storage"]):
+            errors, loss, derivative = evaluate(compact, p)
+        promoted = replace(compact, folds=[replace(compact.folds[0],
+            train_distances=[d.to(device=d.device, dtype=torch.float64) for d in compact.folds[0].train_distances],
+            validation_train_distances=[d.double() for d in compact.folds[0].validation_train_distances])])
+        reference = evaluate(promoted, p)
+        for actual, expected in zip((errors, loss, derivative), reference):
+            np.testing.assert_allclose(actual, expected, rtol=1e-11, atol=1e-12)
         for step, expected in zip(np.eye(len(p))*1e-5, grad):
             diff = evaluate(cache,p+step,False)[1] - evaluate(cache,p-step,False)[1]
             self.assertAlmostEqual(diff/2e-5, expected, places=6)

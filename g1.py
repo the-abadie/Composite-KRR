@@ -14,7 +14,7 @@ from scipy.optimize import minimize
 from scipy.stats import qmc
 
 from composite_krr.packed_distances import PackedDistances
-from composite_krr.cv_memory import enabled, slabs
+from composite_krr.cv_memory import compute_matrix, enabled, slabs
 from composite_krr.search_profile import SearchProfile
 from composite_krr.torch_runtime import require_torch
 from postprocess import attach_random_search_history
@@ -95,7 +95,7 @@ def _log_derivative(term, data, scale, family):
 def _contract(distances, left, right, gamma, weights, families, *, weights_only=False, zero=None):
     # Contract one panel at a time. Distinct terms may alias the same geometry.
     first = distances[0]
-    if not enabled("tiled") and not (enabled("stream_validation") and not isinstance(first, PackedDistances)
+    if not enabled("tiled") and not enabled("float32_storage") and not (enabled("stream_validation") and not isinstance(first, PackedDistances)
                                      and first.device != left.device):
         return _contract_block(distances, left, right, gamma, weights, families,
                                weights_only=weights_only, zero=zero)
@@ -114,7 +114,7 @@ def _contract(distances, left, right, gamma, weights, families, *, weights_only=
                     yield tile, torch.outer(left[a:a+len(tile)], right)
         total = None
         for data, outer in tiles():
-            value = _contract_block([data], left, right, [scale], [weight], [family],
+            value = _contract_block([data.to(dtype=left.dtype)], left, right, [scale], [weight], [family],
                                     weights_only=weights_only, zero=None if zero is None else [zero[j]],
                                     outer_tile=outer)
             total = value if total is None else total + value
@@ -146,11 +146,11 @@ def _contract_block(distances, left, right, gamma, weights, families, *, weights
         else:
             if None not in layouts:
                 layouts[None] = torch.outer(left, right).flatten()
-            data, contraction = d.reshape(-1), layouts[None]
+            data, contraction = compute_matrix(d, left.device).reshape(-1), layouts[None]
         term = radial_torch(data, scale, family)
         dw.append(contraction.dot(term))
         if weights_only:
-            del term
+            del term, data
             continue
         _, radial, power = decode(family)
         if zero is not None and zero[len(dg)]:
@@ -173,7 +173,7 @@ def _contract_block(distances, left, right, gamma, weights, families, *, weights
                 dp.append(-.5 * weight * scale * contraction.dot(term))
         else:
             dg.append(weight * contraction.dot(_log_derivative(term, data, scale, radial)))
-        del term
+        del term, data
     if weights_only:
         return torch.stack(dw)
     return torch.stack(dg + dp + dw)
@@ -222,6 +222,28 @@ class FoldCholeskyError(ArithmeticError):
         self.fold = fold
 
 
+def _promoted_kernel(distances, gammas, weights, kernel_types):
+    """Promote only the current tile, including before fractional powers."""
+    first = distances[0]
+    packed = isinstance(first, PackedDistances) and all(
+        isinstance(d, PackedDistances) and d.panel_size == first.panel_size for d in distances)
+    out = gammas.new_empty(first.values.shape if packed else first.shape)
+    for j, distance in enumerate(distances):
+        if packed:
+            matrix = distance.values
+        else:
+            matrix = distance.dense() if isinstance(distance, PackedDistances) else distance
+        for start, tile in slabs(matrix.reshape(-1, 1), gammas.device):
+            target = out.view(-1)[start:start+len(tile)]
+            term = radial_torch(tile.flatten().to(dtype=gammas.dtype), gammas[j], kernel_types[j])
+            if j == 0:
+                target.copy_(term.mul_(weights[j]))
+            else:
+                target.addcmul_(term, weights[j])
+            del term
+    return first.unpack(out) if packed else out
+
+
 def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None, *, defer_gradient=False, profile=None):
     """Coordinates are log(alpha), log(gammas), then simplex weights."""
     torch = require_torch()
@@ -246,6 +268,8 @@ def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None, *, defer_gra
                 return params.new_zeros(distances[0].shape)
             if len(active) != n:
                 distances = [distances[j] for j in active]
+            if enabled("float32_storage"):
+                return _promoted_kernel(distances, **opts)
             if validation and enabled("stream_validation"):
                 out = params.new_empty(distances[0].shape)
                 for j, d in enumerate(distances):
@@ -258,7 +282,7 @@ def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None, *, defer_gra
                             target.addcmul_(term, opts["weights"][j])
                         del term
                 return out
-            return composite_kernel_from_distances_pytorch(distances, **opts)
+            return composite_kernel_from_distances_pytorch(distances, device=params.device, **opts)
 
         if profile:
             matrices = 2 * len(cache.folds)
