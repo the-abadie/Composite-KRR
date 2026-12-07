@@ -83,7 +83,7 @@ def validate_descriptor_target_lengths(descriptors: list, target: NDArray) -> No
                 f"Descriptor {descriptor.name} length ({descriptor.n_samples}) "
                 f"does not match the length of the target ({n_targets})."
             )
-    logger.info("Validated all descriptor lengths match target length.")
+    logger.debug("Validated all descriptor lengths match target length.")
 
 
 def load_predefined_validation_folds(path: str | Path) -> list[NDArray]:
@@ -145,7 +145,7 @@ def validate_predefined_splits(
         raise ValueError(
             "Predefined train, validation, and test indices must be unique and non-overlapping.")
 
-    logger.info(
+    logger.debug(
         "Validated predefined splits: "
         f"{N_PREDEF_TRAIN} train, {N_PREDEF_VAL} validation, "
         f"{N_PREDEF_TEST} test samples across {len(validated_val_folds)} folds."

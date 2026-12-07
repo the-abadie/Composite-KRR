@@ -1,4 +1,5 @@
 """Convergence diagnostics and evaluation-limited multistart mixture search."""
+import logging
 from contextlib import nullcontext
 from time import perf_counter
 from types import SimpleNamespace
@@ -12,6 +13,8 @@ from composite_krr.torch_runtime import require_torch
 from g1 import FoldCholeskyError, _contract, _fold_scale, _starts, evaluate
 from g3 import expand
 from postprocess import attach_random_search_history
+
+logger = logging.getLogger("search")
 
 PG_TOL = 1e-4
 SLOPE_TOL = 1e-4
@@ -382,6 +385,7 @@ class Search:
         self.alpha_bounds, self.legal, self.prefix = alpha_bounds, legal, prefix
         self.journal, self.clock = journal, clock
         self.profile = getattr(clock, 'profile', None)
+        self.last_progress = 0.0
         self.smoothing = [1e-4*_fold_scale(f) for f in base.folds]
         self.gradients = self.screens = self.rejected = self.probes = 0
         self.best = SimpleNamespace(stage_name=clock.arm.upper(), best_score_=-np.inf,
@@ -402,6 +406,11 @@ class Search:
 
     def event(self, event, **kwargs):
         self.journal.append(dict(event=event, **self.counts(), **kwargs))
+
+    def progress(self, label, *args):
+        self.last_progress = perf_counter() - self.clock.started
+        logger.info("%.0fs | %d trials | best CV MAE %.6g | " + label,
+                    self.last_progress, self.stage.n_trials, -self.best.best_score_, *args)
 
     def trial(self, cache, blocks, x, branch, cycle, method, vectors=None):
         cache = at_point(cache, x)
@@ -432,6 +441,8 @@ class Search:
         if score > self.best.best_score_:
             self.best.best_score_, self.best.best_params_, self.best.best_split_scores_ = score, full, -errors
             self.lead = int(branch)
+        if counts['elapsed_seconds'] - self.last_progress >= 60:
+            self.progress("%s, cycle %d", method, cycle)
         return -score, loss
 
 
@@ -455,6 +466,8 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         points = np.column_stack((points[:, :n+1], exponents, points[:, n+1:]))
         span = np.r_[span, np.ones(exponents.shape[1])]
     from composite_krr.cv_memory import mark
+    logger.info("%s | 96 Sobol candidates | %d starts | up to %d cycles",
+                clock.arm.upper(), budget.starts, budget.cycles)
     mark("sobol")
     scores = [search.trial(cache, blocks, x, i, 0, 'sobol')[0] for i, x in enumerate(points)]
     mark("initial_refinement")
@@ -463,9 +476,11 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         raise FloatingPointError("Too few valid Sobol candidates for the requested starts.")
     selected = [int(valid[i]) for i in _starts(points[valid], np.asarray(scores)[valid], span)[:budget.starts]]
     search.event('g4_starts', selected=selected)
+    search.progress('Sobol complete')
     for i in selected:
         Local(search, cache, blocks, points[i], int(i), 0, budget.initial_evaluations).run(points[i])
 
+    search.progress('initial refinement')
     extras, gains = {}, []
     reason = 'cycle_limit'
     screened = None
@@ -538,7 +553,10 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
             del mix
         gains.append((before+search.best.best_score_)/scale)
         search.event('g4_cycle_end', cycle=cycle, gain=gains[-1], best_mae=-search.best.best_score_)
+        search.progress('cycle %d/%d | +%.3f%% | %d terms',
+                        cycle, budget.cycles, 100*gains[-1], len(blocks))
     search.event('g4_end', reason=reason, gains=gains)
+    search.progress('stop %s (%d rejected)', reason, search.rejected)
     search.stage.finish(stop_reason=reason)
     attach_random_search_history(search.best, scoring='neg_mean_absolute_error')
     return search.best

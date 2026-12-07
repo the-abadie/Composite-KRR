@@ -101,9 +101,11 @@ def estimate(folds, components, itemsize, device, logger):
     if device.type == "cuda":
         free, _ = require_torch().cuda.mem_get_info(device)
         policy.estimate["free_bytes"] = free
+        logger.info("Initial GPU estimate | %.2f GiB cache + %.2f GiB solve | %.2f GiB free",
+                    resident / 2**30, workspace / 2**30, free / 2**30)
         if resident + workspace > free:
             logger.warning("Estimated initial packed cache plus solve allowance exceeds free GPU memory.")
-    logger.info("Initial packed CV estimate before expansion: %s", policy.estimate)
+    logger.debug("Initial packed CV estimate before expansion: %s", policy.estimate)
 
 
 def set_resident(base, index, resident):

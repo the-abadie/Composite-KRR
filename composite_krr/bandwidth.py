@@ -58,7 +58,7 @@ def estimate_gamma_bounds(
         journal.append({"event": "gamma_prior", "centers": centers, "bounds": bounds,
                         "decades": decades, "legal_bounds": component_legal_bounds})
     for component_index, (center, bound) in enumerate(zip(centers, bounds), start=1):
-        logger.info(
+        logger.debug(
             "Component %s gamma prior centered at %.6g with bounds "
             "[%.6g, %.6g].",
             component_index,

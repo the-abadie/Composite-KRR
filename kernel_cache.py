@@ -290,13 +290,13 @@ def build_distance_cache(
         estimated_nbytes / (1024**2),
     )
     if memory_budget_nbytes is not None:
-        logger.info(
+        logger.debug(
             "Distance cache memory budget: %.2f MiB "
             "(%.0f%% of currently available memory).",
             memory_budget_nbytes / (1024**2),
             100 * memory_fraction,
         )
-    logger.info(
+    logger.debug(
         "Precomputing %s fold x %s descriptor distance cache with %s "
         "backend and %s worker thread(s).",
         len(fold_metadata),
@@ -397,7 +397,7 @@ def build_distance_cache(
         linear_baseline=linear_baseline,
         target_readout=target_readout,
     )
-    logger.info(
+    logger.debug(
         "Precomputed %s fold distance cache using %.2f MiB.",
         len(cache.folds),
         cache.nbytes / (1024**2),
@@ -483,7 +483,7 @@ def build_component_fold_distance_cache(
     if mapping.metric not in ("l1", "l2"):
         X_train = mapping.transform(X_block[train_idx], X_train)
         X_validation = mapping.transform(X_block[validation_idx], X_validation)
-    logger.info("Preprocessing fold=%s component=%s seconds=%.9f", fold_index,
+    logger.debug("Preprocessing fold=%s component=%s seconds=%.9f", fold_index,
                 component_index, perf_counter() - preprocessing_started)
 
     if normalize_distance_backend(distance_backend) == "pytorch":

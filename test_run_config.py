@@ -278,6 +278,21 @@ class KRRConfigTests(unittest.TestCase):
             np.testing.assert_array_equal(np.load(result.output_dir / 'test_idx.npy'), np.arange(10, 20))
             self.assertEqual(np.load(result.output_dir / 'y_predictions.npy').shape, (10, 2))
 
+    def test_failed_fit_logs_traceback_and_propagates(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for filename in ['a.npy', 'b.npy', 'target.npy']:
+                (root / filename).touch()
+            cfg = KRRConfig.from_mapping(self.sample(), source_path=root / 'run.json')
+            with patch('runner._execute', side_effect=RuntimeError("solve failed")), redirect_stderr(StringIO()):
+                with self.assertRaisesRegex(RuntimeError, "solve failed"):
+                    run(cfg)
+            log = (root / "output/run.log").read_text()
+            self.assertIn("Traceback", log)
+            self.assertIn("RuntimeError: solve failed", log)
+
     def test_sequential_runs_restore_logging_and_seed_is_recorded(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

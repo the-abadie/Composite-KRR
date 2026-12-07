@@ -390,6 +390,45 @@ class G4Tests(unittest.TestCase):
                 local.adam.assert_not_called()
             local.slsqp.assert_called_once_with(local.best_x if steps else start)
 
+    def test_log_levels_preserve_search_and_scores(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from sweep_main import collect_metrics_from_log
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            x = np.random.default_rng(2).normal(size=(45, 3))
+            for name, data in [('x', x), ('z', x**2), ('y', np.exp(x[:, 0] + x[:, 2]**2/4))]:
+                np.save(root/f'{name}.npy', data)
+            trials = []
+            for level in (1, 2):
+                out = root/str(level)/'g4h20'/'seed_1'
+                cfg = KRRConfig.from_mapping(dict(
+                    seed=1, verbosity=level,
+                    descriptors=[dict(id=k, path=str(root/f'{k}.npy'), kernel=f)
+                                 for k, f in [('x','rbf'), ('z','laplacian')]],
+                    target=dict(path=str(root/'y.npy'), normalization='log_standard'),
+                    split=dict(mode='random', n_train=36, n_folds=3),
+                    search=dict(paired_optimizer='g4h20', g4_budget=dict(starts=2, initial_evaluations=12,
+                        cycles=2, cycle_evaluations=16, metric_strategy='m4a')),
+                    execution=dict(backend='pytorch', n_jobs=1, torch=dict(device='cpu'),
+                                   distance_cache=dict(n_jobs=1, storage='device_packed')),
+                    output=dict(directory=str(out))))
+                with redirect_stderr(StringIO()):
+                    run(cfg)
+                log = (out/'run.log').read_text()
+                events = list(map(json.loads, (out/'search_history.jsonl').read_text().splitlines()))
+                trials.append([(e['params'], e['mean_score']) for e in events if e['event']=='trial'])
+                reason = next(e['reason'] for e in events if e['event']=='g4_end')
+                self.assertIn('stop '+reason, log)
+                self.assertIn('best CV MAE', log)
+                self.assertIn('cycle 1/2', log)
+                for message in ('Preprocessing fold=', 'Distance cache memory budget:', 'RUNTIME BREAKDOWN'):
+                    self.assertEqual(message in log, level == 2)
+                metrics = json.loads((out/'run_metrics.json').read_text())
+                np.testing.assert_allclose(collect_metrics_from_log(out/'run.log'),
+                                           [metrics['mae'], metrics['rmse']], rtol=1e-5)
+            self.assertEqual(*trials)
+
     def test_search(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

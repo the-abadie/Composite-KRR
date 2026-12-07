@@ -38,6 +38,25 @@ Recent ADED studies select H20, M4a and three inner folds in their study
 configs. The engine still defaults to five folds for random splits.
 For a predefined split, the validation file supplies the inner folds.
 
+### Reading run logs
+
+The top-level `verbosity` setting controls the console and `run.log`.
+
+| Level | Output |
+|---|---|
+| `0` | Warnings, failures, key scores and total runtime |
+| `1` (default) | Run identity, split size, cache and refit timing, and search progress |
+| `2` | Debug details including per-fold preprocessing times, cache sizes and transfers, gamma bounds and the full runtime breakdown |
+
+G4 progress includes elapsed search time, trial count, best CV MAE, cycle gains
+and the stop reason. During long stages the next successful trial after a
+minute of silence emits a progress update. Use level 2 when reproducing a
+profiling study that parses `Preprocessing fold=...` records.
+
+Use `search_history.jsonl` for individual trials and optimizer decisions,
+`search_summary.json` for the search summary and `run_metrics.json` for
+completed metrics and timings. These records are independent of log verbosity.
+
 Configured runs save numerical trial parameters, fold scores, adaptive bounds and timing
 with an independent optimizer-seed option. Search widths, TPE settings and
 meaningful-progress patience are configurable. See [search controls and saved

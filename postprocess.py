@@ -438,6 +438,8 @@ def _is_negative_error_scorer(scoring) -> bool:
 
 
 def runtime_analysis(start_end_list:list[tuple[float, float, str]]) -> None:
+    if not logger.isEnabledFor(logging.DEBUG):
+        return
     dts = []
     for segment in start_end_list:
         dts.append(segment[1] - segment[0])
@@ -445,9 +447,9 @@ def runtime_analysis(start_end_list:list[tuple[float, float, str]]) -> None:
     total_time:float = sum(dts)
     percents = [100*dt/total_time for dt in dts]
 
-    logger.warning("RUNTIME BREAKDOWN")
+    logger.debug("RUNTIME BREAKDOWN")
     for i in range(len(start_end_list)):
-        logger.warning(f"{percents[i]:05.2f}%: {start_end_list[i][2]}")
+        logger.debug(f"{percents[i]:05.2f}%: {start_end_list[i][2]}")
 
 
 def regression_error_summary(y_true: NDArray, y_pred: NDArray) -> dict:

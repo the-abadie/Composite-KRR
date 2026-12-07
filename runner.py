@@ -78,6 +78,12 @@ def _execute(spec):
     rng = np.random.default_rng(spec.seed)
     time_end_initialization = stage_clock()
 
+    target_label = spec.target.name
+    if not target_label or target_label == "target":
+        target_label = Path(spec.target.path).stem
+    logger.info("%s | seed %s | %d blocks | %s %s | %s",
+                target_label, spec.seed, len(names), spec.execution.backend,
+                spec.execution.dtype, spec.target.normalization)
     # 1) Load Descriptor
     time_start_prepare_descriptor:float = stage_clock()
     descriptors = CompositeDescriptor(
@@ -87,7 +93,7 @@ def _execute(spec):
     descriptors.load_descriptor_blocks()
     DESCRIPTOR_ORDER: int = len(descriptors.blocks)
     time_end_prepare_descriptor:float = perf_counter()
-    time_log.info(f"Descriptor prepared in "
+    time_log.debug(f"Descriptor prepared in "
                   f"{time_dif(time_start_prepare_descriptor, time_end_prepare_descriptor)}.")
 
     # 2) Load Target
@@ -100,7 +106,7 @@ def _execute(spec):
     preparation.validate_descriptor_target_lengths(descriptors.blocks, target_data)
     time_end_prepare_target:float = stage_clock()
 
-    time_log.info(f"Target prepared in {time_dif(time_start_prepare_target, time_end_prepare_target)}.")
+    time_log.debug(f"Target prepared in {time_dif(time_start_prepare_target, time_end_prepare_target)}.")
 
     # 3) Split/Validate
     time_start_prepare_splits:float = stage_clock()
@@ -118,8 +124,8 @@ def _execute(spec):
             raise ValueError("split.n_strata cannot exceed the training count.")
         N_TEST: int = N_SAMPLES_REMAIN - N_TRAIN_VAL
 
-        logger.info(f"{N_TRAIN_VAL} samples to be used for training/validation.")
-        logger.info(f"{N_TEST} samples to be held-out for testing.")
+        logger.debug(f"{N_TRAIN_VAL} samples to be used for training/validation.")
+        logger.debug(f"{N_TEST} samples to be held-out for testing.")
 
         if spec.split.stratify:
             idx_train_local, idx_test_local = preparation.stratified_selection_with_remainder(
@@ -168,9 +174,13 @@ def _execute(spec):
 
     time_log.debug(f"Splits prepared in {time_dif(time_start_prepare_splits, time_end_prepare_splits)}.")
 
+    logger.info("%d training/CV rows | %d folds | %d held out",
+                len(idx_train_val), cv.get_n_splits(), len(idx_test))
     # 4) Begin Training
     warmup = warm_up_execution(spec.execution)
-    time_log.info("Execution warm-up: %s", warmup)
+    time_log.debug("Execution warm-up: %s", warmup)
+    if warmup["devices"]:
+        time_log.info("Warm-up on %s in %.2f s", ", ".join(warmup["devices"]), warmup["seconds"])
     time_start_training:float = stage_clock()
 
     X_train_val = preprocess.descriptor_blocks_to_sample_matrix(descriptors, idx_train_val)
@@ -296,7 +306,9 @@ def _execute(spec):
     if postprocess._is_negative_error_scorer(scoring):
         best_cv_score = -best_cv_score
 
-    logger.warning(f"Best CV {spec.search.scoring} ({spec.search.target_space} target space): {best_cv_score:.6g}")
+    metric = {"neg_mean_absolute_error": "MAE", "neg_root_mean_squared_error": "RMSE"}.get(
+        spec.search.scoring, spec.search.scoring.removeprefix("neg_"))
+    logger.warning("Best CV %s (%s) %.7g", metric, spec.search.target_space, best_cv_score)
     logger.debug(f"Best hyperparameters: {search_result.best_params_}")
 
     kernel_alignment_summary = None
@@ -336,12 +348,12 @@ def _execute(spec):
             spec.output.directory, batch_size=spec.execution.prediction_batch_size,
         )
 
-        fold_mae, fold_std = postprocess.best_validation_mae_and_fold_std(
+        _, fold_std = postprocess.best_validation_mae_and_fold_std(
             search_result=search_result,
             scoring=scoring,
             ddof=1)
 
-        logger.warning(f"Best validation objective across folds ({spec.search.target_space} target space): {fold_mae:.6f} ± {fold_std:.6f}")
+        logger.warning("CV fold SD %.6g", fold_std)
         logger.warning(f"Held-out test MAE : {test_summary['mae']:.6g}")
         logger.warning(f"Held-out test RMSE: {test_summary['rmse']:.6g}")
         if len(test_summary["target_mae"]) > 1:
@@ -551,8 +563,8 @@ def run(configuration):
             with using(resolved.spec.execution.distance_cache.memory_options or (),
                        resolved.spec.reporting.memory_profile, resolved.spec.execution.torch.device):
                 _execute(resolved.spec)
-        except OSError:
-            logging.getLogger("CKRR").exception("Run failed with an operating-system error.")
+        except Exception:
+            logging.getLogger("CKRR").exception("Run failed.")
             raise
         return RunExecution(0, output, resolved.sha256())
     finally:

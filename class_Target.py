@@ -27,7 +27,7 @@ class Target:
         if path.suffix != ".npy":
             raise ValueError(f"Target Path {path} is not .npy")
         y = np.load(path, mmap_mode="r")
-        logger.info(f"Target {self.name} successfully loaded.")
+        logger.debug(f"Target {self.name} successfully loaded.")
         self.data = as_target_array(y)
         self.column_names = target_names(self.name, self.data)
         return self.data
@@ -52,7 +52,7 @@ class Target:
                 self.column_names = [label for name, block in zip(self.name, target_blocks)
                                      for label in target_names(name, block)]
                 y = np.concatenate(target_blocks, axis=1)
-        logger.info(f"Target {path} successfully loaded.")
+        logger.debug(f"Target {path} successfully loaded.")
         self.data = as_target_array(y)
         return self.data
 

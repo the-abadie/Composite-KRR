@@ -737,7 +737,7 @@ def staged_random_search_cv(
             journal=journal,
         )
         time_gamma_end = stage_clock()
-        time_log.info("Bandwidth prior estimation completed in %s.", time_dif(time_gamma_start, time_gamma_end))
+        time_log.debug("Bandwidth prior estimation completed in %s.", time_dif(time_gamma_start, time_gamma_end))
 
         scoring_distance_cache = cache_with_task_coupling(
             scoring_distance_cache, getattr(regressor, "task_coupling", 0.))
@@ -1200,7 +1200,7 @@ def _finish_search(selected_stage, original_estimator, X, y, final_params, refit
         end = stage_clock()
         timings.append((start, end, "Training: Final Refit"))
         time_log.info("Final model refit completed in %s.", time_dif(start, end))
-    logger.info(
+    logger.debug(
         "Selected %s as final model with CV score %.6g.",
         getattr(selected_stage, "stage_name", "Bayesian search"),
         selected_stage.best_score_,
@@ -1643,7 +1643,7 @@ def _prepare_scoring_distance_cache(
     if isinstance(distance_cache, TorchDistanceCache):
         return distance_cache
 
-    logger.info(
+    logger.debug(
         "Transferring distance cache to PyTorch device %s for cached scoring.",
         pytorch_device,
     )
@@ -1758,7 +1758,7 @@ def _fit_final_estimator_from_stage(
 
 
 def _release_cached_scoring_memory(*, cached_scoring_backend: str, stage_clock=perf_counter) -> list[tuple[float, float, str]]:
-    time_log.info("Collecting Python garbage before refit.")
+    time_log.debug("Collecting Python garbage before refit.")
     start = stage_clock()
     gc.collect()
     timings = [(start, stage_clock(), "Training: Python Garbage Collection")]
@@ -1773,7 +1773,7 @@ def _release_cached_scoring_memory(*, cached_scoring_backend: str, stage_clock=p
         return timings
 
     if torch.cuda.is_available():
-        time_log.info("Trimming the PyTorch CUDA allocator before refit.")
+        time_log.debug("Trimming the PyTorch CUDA allocator before refit.")
         start = stage_clock()
         for device_index in range(torch.cuda.device_count()):
             with torch.cuda.device(device_index):

@@ -63,7 +63,7 @@ class CompositeDescriptor:
 
         self._validate_sample_counts(blocks)
         self.blocks = blocks
-        logger.info(f"{len(self.blocks)} descriptor blocks successfully loaded.")
+        logger.debug(f"{len(self.blocks)} descriptor blocks successfully loaded.")
         return self.blocks
 
     def load_descriptor_blocks_from_npy(self) -> list[DescriptorBlock]:
@@ -96,7 +96,7 @@ class CompositeDescriptor:
 
         self._validate_sample_counts(blocks)
         self.blocks = blocks
-        logger.info(f"{len(self.blocks)} descriptor blocks successfully loaded.")
+        logger.debug(f"{len(self.blocks)} descriptor blocks successfully loaded.")
         return self.blocks
 
     @staticmethod
