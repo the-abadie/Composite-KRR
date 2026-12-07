@@ -224,6 +224,8 @@ class FamilySchedule(ConfigModel):
 
 
 class G4Budget(ConfigModel):
+    expansion_strategy: Literal["small_lr", "calibrated", "adaptive", "direct", "directional"] | None = Field(
+        default=None, exclude_if=lambda v: v is None, description="Override only H20 expansion refinement.")
     safeguard_expansion: bool = Field(default=False, exclude_if=lambda v: not v,
         description="Backtrack H20's first Adam proposal after adding screened terms.")
     metric_strategy: Literal["m1", "m2", "m3", "m4a", "m4c"] | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -412,6 +414,8 @@ class RunConfig(ConfigModel):
             raise ValueError("Specify search.g4_budget exactly for G4 searches.")
         if g4:
             budget = self.search.g4_budget
+            if budget.expansion_strategy and (self.search.paired_optimizer != "g4h20" or budget.safeguard_expansion):
+                raise ValueError("Expansion strategies require g4h20 with safeguard_expansion disabled.")
             if budget.safeguard_expansion and self.search.paired_optimizer != "g4h20":
                 raise ValueError("Safeguarded expansion requires g4h20.")
             if budget.metric_strategy and self.search.paired_optimizer != "g4h20":

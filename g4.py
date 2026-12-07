@@ -123,6 +123,7 @@ class Local:
         self.last = self.grad = None
         self.evals = self.grads = 0
         self.method = 'slsqp'
+        self.strategy = None
 
     def value(self, x):
         x = project(x, self.bounds)
@@ -174,7 +175,7 @@ class Local:
                           options=dict(ftol=1e-12, gtol=1e-6, maxiter=self.limit, maxls=30))
         return str(result.message)
 
-    def expansion_step(self, start, proposal, steps):
+    def expansion_step(self, start, proposal, steps, *, multiplier=1.):
         """Probe the feasible Adam segment using only the warm-up allowance."""
         initial = self.best_mae
         attempts = []
@@ -196,17 +197,60 @@ class Local:
                 break
         self.search.event('g4_expansion_step', branch=self.branch, cycle=self.cycle,
                           initial_mae=initial, attempts=attempts, accepted_fraction=accepted,
-                          best_mae=self.best_mae)
+                          rate_multiplier=multiplier, best_mae=self.best_mae)
+        self.accepted_fraction = accepted
         return self.best_x.copy() if accepted is not None else None
+
+    def directional(self, point, screen):
+        """Search the segment to a mixture of admitted terms, reusing the screen derivative."""
+        slopes = np.asarray(screen['admitted_slopes'], dtype=float)
+        self.best_mae = -self.search.best.best_score_
+        if not len(slopes):
+            return
+        mix = slopes / slopes.sum()
+        slope = float(mix @ slopes)
+        n = len(self.blocks)
+        direction = -point[-n:].copy()
+        direction[-len(mix):] += mix
+        self.method = 'directional'
+        t, accepted = .1, 0.
+        probes = []
+        for _ in range(min(10, self.limit - 1)):
+            x = point.copy()
+            x[-n:] += t * direction
+            mae, loss = self.search.trial(self.cache, self.blocks, x, self.branch,
+                                          self.cycle, self.method)
+            self.evals += 1
+            probes.append(dict(fraction=t, mae=float(mae) if np.isfinite(mae) else None))
+            if mae < self.best_mae:
+                self.best_x, self.best_mae, accepted = x, mae, t
+            elif accepted:
+                break
+            # Quadratic through zero and t, with the smooth derivative at zero.
+            # Contract faster if the model badly overpredicts the gain.
+            predicted = -slope * t
+            gain = screen['smooth_loss'] - loss
+            if predicted <= 0 or (gain >= predicted and accepted):
+                break
+            ratio = .5 / (1. - gain / predicted) if gain < predicted else .1
+            if not accepted and ratio > .4:
+                ratio = .1
+            t *= float(np.clip(ratio, .05, .8))
+        self.search.event('g4_directional', branch=self.branch, cycle=self.cycle,
+                          mixture=mix.tolist(), slope=slope, attempts=probes,
+                          accepted_fraction=accepted, best_mae=self.best_mae)
 
     def adam(self, point, steps, *, safeguard=False):
         self.method = 'adam'
         k = len(self.bounds)
         x = point.copy()
         m, v = np.zeros_like(x), np.zeros_like(x)
-        rates = np.r_[np.full(k, .12), np.full(len(x)-k, .025)]
+        weight_lr = .000025 if self.strategy == 'small_lr' else .025
+        rates = np.r_[np.full(k, .12), np.full(len(x)-k, weight_lr)]
+        multiplier = 1.
+        calibrate = self.strategy in ('calibrated', 'adaptive')
         for t in range(1, steps+1):
-            if safeguard and self.evals >= steps:
+            if (safeguard or calibrate) and self.evals >= steps:
                 break
             grad = self.jac(x)
             if residual(x, grad, self.bounds) <= PG_TOL:
@@ -216,25 +260,37 @@ class Local:
             m = .9*m + .1*grad
             v = .999*v + .001*grad**2
             decay = .1 + .9*(1.+np.cos(np.pi*(t-1)/steps))/2.
-            step = rates*decay/(np.sqrt(v/(1.-.999**t)) + 1e-8)
+            step = rates*multiplier*decay/(np.sqrt(v/(1.-.999**t)) + 1e-8)
+            start = x.copy()
             x -= step*m/(1.-.9**t)
             x[:k] = np.clip(x[:k], *self.bounds.T)
             x[k:] = diagonal_simplex(x[k:], step[k:])
-            if safeguard and t == 1 and steps > 1:
-                x = self.expansion_step(point, x, steps)
+            backtrack = ((safeguard or calibrate) and t == 1) or self.strategy == 'adaptive'
+            if backtrack and self.evals < steps:
+                x = self.expansion_step(start, x, steps, multiplier=multiplier)
                 if x is None:
                     return 'expansion_no_gain'
+                if calibrate:
+                    multiplier *= self.accepted_fraction
+                    if self.strategy == 'adaptive' and self.accepted_fraction == 1.:
+                        multiplier = min(1., multiplier * 1.5)
         return 'step_limit'
 
-    def run(self, point, *, rescue=False, safeguard=False):
+    def run(self, point, *, rescue=False, safeguard=False, strategy=None, screen=None):
         arm = self.search.clock.arm
+        self.strategy = strategy if self.cycle else None
         try:
             if arm == 'g4a':
                 reason = self.adam(point, self.limit)
             elif arm == 'g4l':
                 reason = self.lbfgsb(point)
             else:
-                if arm in ('g4h', 'g4h20') or rescue:
+                if self.strategy in ('direct', 'directional'):
+                    if self.strategy == 'directional':
+                        self.directional(point, screen)
+                        point = self.best_x
+                        self.method = 'slsqp'
+                elif arm in ('g4h', 'g4h20') or rescue:
                     steps = max(1, self.limit//5) if arm == 'g4h20' else self.limit//2
                     warmup = self.adam(point, steps, safeguard=safeguard)
                     self.search.event('g4_switch', branch=self.branch, cycle=self.cycle,
@@ -400,7 +456,8 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
             seen.setdefault((layout, tuple(point)), cycle)
         mark(f"refinement_{cycle}")
         Local(search, mix, blocks, point, search.lead, cycle, budget.cycle_evaluations).run(
-            point, rescue=rescue, safeguard=bool(diag['added'] and getattr(budget, 'safeguard_expansion', False)))
+            point, rescue=rescue, safeguard=bool(diag['added'] and getattr(budget, 'safeguard_expansion', False)),
+            strategy=getattr(budget, 'expansion_strategy', None), screen=diag)
         if not detect_duplicates or screened is not search.best.best_params_:
             del mix
         gains.append((before+search.best.best_score_)/scale)

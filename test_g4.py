@@ -11,6 +11,105 @@ from run_config import KRRConfig, run
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
 class G4Tests(unittest.TestCase):
+    def test_calibration_persists_and_adaptive_rate_recovers(self):
+        from unittest.mock import Mock, patch
+        from g4 import Local
+        for strategy in ('calibrated', 'adaptive'):
+            search = Mock(gradients=0)
+            search.bounds.return_value = np.array([[-2., 2.]])
+            search.best.best_score_ = -1.
+            points = []
+            def trial(cache, blocks, x, *args):
+                points.append(x[-1])
+                loss = 1. + (x[-1] - .00045)**2
+                return loss, loss
+            search.trial.side_effect = trial
+            start = np.array([0., 1., 0.])
+            local = Local(search, None, [], start, 1, 1, 100)
+            local.strategy = strategy
+            with patch('g4.deferred_gradient', return_value=np.array([0., 1., -1.])):
+                local.adam(start, 20)
+            events = [c.kwargs for c in search.event.call_args_list if c.args[0]=='g4_expansion_step']
+            self.assertEqual(events[0]['accepted_fraction'], .01)
+            self.assertAlmostEqual(points[6], .0005, places=5)
+            self.assertLessEqual(local.evals, 20)
+            if strategy == 'adaptive':
+                self.assertEqual(events[1]['rate_multiplier'], .01)
+                self.assertAlmostEqual(events[2]['rate_multiplier'], .015)
+                self.assertLessEqual(local.best_mae, 1. + .00005**2)
+            else:
+                self.assertEqual(len(events), 1)
+
+    def test_directional_uses_admitted_slopes_and_reserves_slsqp(self):
+        from unittest.mock import Mock
+        from g4 import Local
+        point = np.array([0., 0., 0., 0., 1., 0., 0.])
+        search = Mock()
+        search.bounds.return_value = np.array([[-2., 2.]]*4)
+        search.best.best_score_ = -1.
+        def score(cache, blocks, x, branch, cycle, method):
+            self.assertEqual(method, 'directional')
+            self.assertAlmostEqual(x[-3:].sum(), 1.)
+            self.assertAlmostEqual(x[-1], 3*x[-2])
+            t = 1-x[-3]
+            loss = 1. - .06*t + t*t
+            return loss, loss
+        search.trial.side_effect = score
+        screen = dict(smooth_loss=1., admitted_slopes=[-.024, -.072])
+        for limit in (2, 200):
+            local = Local(search, None, [0, 1, 2], point, 1, 1, limit)
+            local.directional(point, screen)
+            self.assertLessEqual(local.evals, min(limit-1, 10))
+            self.assertAlmostEqual(local.best_x[-3], 1. if limit == 2 else .97)
+        local = Local(search, None, [0, 1, 2], point, 1, 1, 200)
+        local.directional(point, dict(admitted_slopes=[]))
+        self.assertEqual(local.evals, 0)
+
+    def test_expansion_variants_preserve_starts_and_limits(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            x = np.random.default_rng(2).normal(size=(45, 3))
+            for name, data in [('x', x), ('z', x**2), ('y', np.exp(x[:, 0] + x[:, 2]**2/4))]:
+                np.save(root/f'{name}.npy', data)
+            starts = None
+            for strategy in (None, 'small_lr', 'calibrated', 'adaptive', 'direct', 'directional'):
+                out = root/str(strategy)/'g4h20'/'seed_1'
+                cfg = KRRConfig.from_mapping(dict(
+                    descriptors=[dict(id=k, path=str(root/f'{k}.npy'), kernel=f)
+                                 for k, f in [('x','rbf'), ('z','laplacian')]],
+                    target=dict(path=str(root/'y.npy'), normalization='log_standard'),
+                    split=dict(mode='random', n_train=36, n_folds=3),
+                    search=dict(paired_optimizer='g4h20', g4_budget=dict(starts=2, initial_evaluations=12,
+                        expansion_strategy=strategy, cycles=2, cycle_evaluations=50, metric_strategy='m4a')),
+                    execution=dict(backend='pytorch', n_jobs=1, torch=dict(device='cpu'),
+                                   distance_cache=dict(n_jobs=1, storage='device_packed')),
+                    reporting=dict(search_profile=True), output=dict(directory=str(out)), verbosity=0))
+                if strategy:
+                    with self.assertRaises(ValueError):
+                        cfg.with_overrides({'search.g4_budget.safeguard_expansion': True})
+                run(cfg)
+                events = list(map(json.loads, (out/'search_history.jsonl').read_text().splitlines()))
+                trials = [r for r in events if r['event']=='trial']
+                initial = [(r['params'], r['mean_score']) for r in trials if not r['cycle']]
+                if starts is None:
+                    starts = initial
+                self.assertEqual(starts, initial)
+                expanded = [r for r in trials if r['cycle']]
+                self.assertEqual(expanded[0]['method'], {'direct':'slsqp','directional':'directional'}.get(strategy,'adam'))
+                for cycle in (1, 2):
+                    methods = [r['method'] for r in expanded if r['cycle']==cycle]
+                    self.assertLessEqual(len(methods), 50)
+                    self.assertLessEqual(methods.count('adam') + methods.count('directional'), 10)
+                    if strategy in ('direct', 'directional'):
+                        self.assertNotIn('adam', methods)
+                end = next(e for e in events if e['event']=='g4_end')
+                self.assertEqual(end['objective_evaluations'], len(trials)+end['screens'])
+                if strategy in ('calibrated', 'adaptive'):
+                    self.assertTrue(any(e['event']=='g4_expansion_step' for e in events))
+                if strategy == 'small_lr':
+                    self.assertLess(np.max(np.abs(np.subtract(expanded[0]['params']['kernel_weights'],
+                                                              expanded[1]['params']['kernel_weights']))), .001)
+
     def test_expansion_backtracks_within_adam_allowance(self):
         from unittest.mock import Mock, patch
         from g4 import Local

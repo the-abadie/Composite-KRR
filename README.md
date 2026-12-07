@@ -430,6 +430,25 @@ at the starting point if no fraction improves it. Probes use the existing
 Adam evaluation allowance and appear in `g4_expansion_step` journal events.
 Initial starts, later steps and duplicate stopping are unchanged. Default off.
 
+Alternatively, set `search.g4_budget.expansion_strategy` for H20. Omit the
+field for ordinary H20. These choices leave initial refinement unchanged
+and cannot be combined with `safeguard_expansion`.
+
+| Value | Expansion before SLSQP |
+|---|---|
+| `small_lr` | Adam with weight rate 0.000025 and unchanged log-scale rate 0.12. |
+| `calibrated` | Backtrack the first Adam proposal and multiply both rates by the accepted fraction for the rest of the warm-up. |
+| `adaptive` | Backtrack each Adam proposal, retain the reduced multiplier, and grow it by 1.5 after full successes, up to 1. Hand off on failure. |
+| `direct` | Start SLSQP immediately at the screened incumbent. |
+| `directional` | Move up to 10% of incumbent mass to new terms in proportion to the magnitudes of their negative screened slopes. Backtrack using safeguarded quadratic interpolation of the smooth objective, selecting the lowest exact CV MAE including the incumbent. |
+
+Adam probes count against the usual one-fifth allowance. Directional probes
+use at most ten objective-only evaluations and reserve at least one evaluation
+for SLSQP. With no admitted terms the directional strategy goes straight to
+SLSQP. All methods share the same local cap. The journal records attempted
+and accepted fractions in `g4_expansion_step` or `g4_directional`, along with
+the usual per-trial CV scores, elapsed time and evaluation counts.
+
 G4 scores 96 seeded Sobol points, refines 2–8 diverse starts independently,
 then reopens the best exact CV solution for each G3-style mixture expansion.
 Each local call ends on solver termination or its evaluation ceiling. Line

@@ -132,7 +132,7 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
 
     vectors = []
     x = point()
-    _, _, gradient = evaluate(current(), x, epsilons=epsilons, adjoints=vectors, profile=profile)
+    _, smooth_loss, gradient = evaluate(current(), x, epsilons=epsilons, adjoints=vectors, profile=profile)
     if diagnostics is not None:
         diagnostics.update(point=x, gradient=gradient, blocks=[r[0] for r in live],
                            n_powers=len(x)-2*len(live)-1)
@@ -169,7 +169,7 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
                 values = slopes(source, index, candidates, vectors, baseline)
                 del source
             ranked.extend((float(s), i, f, float(g)) for (f, g), s in zip(candidates, values))
-    added = []
+    added, admitted_slopes = [], []
     for slope, i, family, gamma in sorted(ranked):
         if slope >= 0 or len(added) == 4 or len(live) == MAX_TERMS:
             break
@@ -182,8 +182,10 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
             set_resident(base, i, True)
         live.append((i, family, gamma, 0.))
         added.append((i, family))
+        admitted_slopes.append(slope)
     if diagnostics is not None:
-        diagnostics.update(min_slope=min((s for s, *_ in ranked), default=None), added=len(added),
+        diagnostics.update(smooth_loss=smooth_loss, admitted_slopes=admitted_slopes,
+                           min_slope=min((s for s, *_ in ranked), default=None), added=len(added),
                            capacity=len(active) >= MAX_TERMS)
     journal.append(dict(event="g3_screen", cycle=cycle, pruned=len(entries)-len(active),
                         directions=ranked, added=added, extra_metrics=len(extras)))
