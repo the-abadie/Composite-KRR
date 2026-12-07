@@ -228,7 +228,8 @@ class G4Budget(ConfigModel):
         default=None, exclude_if=lambda v: v is None,
         description="Curvature ranking with zero (c1a) or safeguarded quadratic (c1b) initialization.")
     expansion_strategy: Literal["small_lr", "calibrated", "adaptive", "direct", "directional",
-                                "decoupled", "alternating", "group_adaptive"] | None = Field(
+                                "decoupled", "alternating", "group_adaptive",
+                                "decoupled_powers", "decoupled_groups"] | None = Field(
         default=None, exclude_if=lambda v: v is None, description="Override only H20 expansion refinement.")
     safeguard_expansion: bool = Field(default=False, exclude_if=lambda v: not v,
         description="Backtrack H20's first Adam proposal after adding screened terms.")

@@ -246,12 +246,15 @@ class Local:
         k, n = len(self.bounds), len(self.blocks)
         groups = {"weights": slice(k, None)}
         adaptive = self.strategy == "group_adaptive"
-        if adaptive:
+        calibrate_once = self.strategy in ("decoupled", "decoupled_powers", "decoupled_groups")
+        if adaptive or self.strategy == "decoupled_groups":
             groups.update(alpha=slice(0, 1), gammas=slice(1, n+1))
-            if k > n+1:
-                groups["powers"] = slice(n+1, k)
+        elif self.strategy == "decoupled_powers":
+            groups["continuous"] = slice(0, n+1)
         else:
             groups["continuous"] = slice(0, k)
+        if k > n+1 and self.strategy in ("group_adaptive", "decoupled_powers", "decoupled_groups"):
+            groups["powers"] = slice(n+1, k)
         rates = dict.fromkeys(groups, 1.)
         ticks = dict.fromkeys(groups, 0)
         m, v = np.zeros_like(point), np.zeros_like(point)
@@ -259,7 +262,7 @@ class Local:
         for turn in range(steps):
             if self.evals >= steps:
                 break
-            joint = self.strategy == "decoupled" and turn >= len(groups)
+            joint = calibrate_once and turn >= len(groups)
             name = list(groups)[turn % len(groups)]
             if not joint and not rates[name]:
                 continue
@@ -307,7 +310,8 @@ class Local:
 
     def adam(self, point, steps, *, safeguard=False):
         self.method = 'adam'
-        if self.strategy in ("decoupled", "alternating", "group_adaptive"):
+        if self.strategy in ("decoupled", "alternating", "group_adaptive",
+                             "decoupled_powers", "decoupled_groups"):
             return self.grouped_adam(point, steps)
         k = len(self.bounds)
         x = point.copy()

@@ -63,7 +63,7 @@ class G4Tests(unittest.TestCase):
     def test_group_rates_survive_weight_backtracking(self):
         from unittest.mock import Mock, patch
         from g4 import Local
-        for strategy in ('decoupled', 'alternating', 'group_adaptive'):
+        for strategy in ('decoupled', 'alternating', 'group_adaptive', 'decoupled_powers', 'decoupled_groups'):
             search = Mock(gradients=0)
             search.bounds.return_value = np.array([[-2., 2.]]*3)
             search.best.best_score_ = -1.
@@ -90,12 +90,47 @@ class G4Tests(unittest.TestCase):
             np.testing.assert_allclose(np.array(points)[:, -2:].sum(axis=1), 1.)
             if strategy == 'decoupled':
                 self.assertEqual(len(events), 2)
+            elif strategy in ('decoupled_powers', 'decoupled_groups'):
+                middle = ['continuous'] if strategy == 'decoupled_powers' else ['alpha', 'gammas']
+                self.assertEqual([e['group'] for e in events], ['weights', *middle, 'powers'])
+                # The first post-calibration trial moves every group together.
+                i = events[-1]['attempts'][-1]['evaluation']
+                delta = points[i] - points[i-1]
+                self.assertTrue(np.all(delta[:4] > 0))
+                self.assertTrue(0 < delta[-1] < .001)
             elif strategy == 'group_adaptive':
                 self.assertEqual([e['group'] for e in events[:4]], ['weights','alpha','gammas','powers'])
                 self.assertEqual(events[4]['rate_multiplier'], .01)
             else:
                 self.assertEqual(events[2]['rate_multiplier'], .01)
                 self.assertTrue(any(e['group']=='continuous' for e in events[3:]))
+
+    def test_power_backtracking_does_not_shrink_joint_bandwidth_step(self):
+        from unittest.mock import Mock, patch
+        from g4 import Local
+        for strategy in ('decoupled_powers', 'decoupled_groups'):
+            search = Mock(gradients=0)
+            search.bounds.return_value = np.array([[-2., 2.]]*3)
+            search.best.best_score_ = -1.
+            start = np.array([0., 0., 0., 1.4, 1., 0.])
+            points = []
+            def trial(cache, blocks, x, *args):
+                points.append(x.copy())
+                loss = 1. + (x[3]-1.401)**2 - .01*(x[:3].sum()+x[-1])
+                return loss, loss
+            search.trial.side_effect = trial
+            local = Local(search, Mock(kernel_types=['power:1.4', 'rbf']), [0, 1], start, 0, 1, 200)
+            local.strategy = strategy
+            with patch('g4.deferred_gradient', return_value=np.array([-.01]*4 + [1., -1.])):
+                local.adam(start, 40)
+            power, = [c.kwargs for c in search.event.call_args_list
+                      if c.args[0]=='g4_expansion_step' and c.kwargs['group']=='powers']
+            self.assertEqual(power['accepted_fraction'], .01)
+            # One extra evaluation restores the accepted point after the last probe.
+            i = power['attempts'][-1]['evaluation']
+            delta = points[i+1] - points[i]
+            self.assertTrue(np.all(delta[:3] > .1))
+            self.assertAlmostEqual(delta[3]/delta[1], .01)
 
     def test_calibration_persists_and_adaptive_rate_recovers(self):
         from unittest.mock import Mock, patch
@@ -159,7 +194,8 @@ class G4Tests(unittest.TestCase):
                 np.save(root/f'{name}.npy', data)
             starts = None
             for variant in (None, 'small_lr', 'calibrated', 'adaptive', 'direct', 'directional',
-                            'decoupled', 'alternating', 'group_adaptive', 'c1a', 'c1b'):
+                            'decoupled', 'alternating', 'group_adaptive', 'decoupled_powers',
+                            'decoupled_groups', 'c1a', 'c1b'):
                 admission = variant if variant in ('c1a','c1b') else None
                 strategy = 'calibrated' if admission else variant
                 out = root/str(variant)/'g4h20'/'seed_1'
