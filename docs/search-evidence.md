@@ -17,12 +17,29 @@ summarizes these events. A partial journal can end before refitting or scoring.
 | `g3_screen`, `g4_check` | A fresh screen reports additions and pruning. A check can reuse a screen when the incumbent is unchanged. |
 | `g4_admission`, `g4_expansion_step` | Admission probes are additional objective calls. Adam expansion probes use the local allowance. An accepted fraction refers to that expansion event only. |
 | `g4_gradient`, `g4_local_end` | Gradient work and a local solver stopping reason. Other starts or cycles may follow. |
+| `g4_slsqp_end` | One SLSQP invocation, including budget exits. Cycle zero denotes initial refinement. |
 | `g4_cycle_end`, `g4_end` | The cycle gain is a fractional reduction in best exact CV MAE. Only `converged` certifies the configured local checks. `cycle_limit` and `duplicate_stall` are separate stops. |
 
 In [G4's counters](../g4.py), `objective_evaluations` adds recorded trials,
 fresh screens, rejected evaluations and admission probes. Gradient calls have
 their own counter. Read the last complete event on the relevant timer.
 A job's elapsed time also includes startup, distance caching, refit and reporting.
+
+### SLSQP termination
+
+In `search_summary.json`, `settings.slsqp` counts calls and successes. Inspect
+`success_no_step_high_residual` for successful exits that tried no other feasible
+point and still exceeded the projected-gradient tolerance from `g4_start`.
+This flag is diagnostic only. It does not change the solver or trigger retries.
+
+Each `g4_slsqp_end` records SciPy status, iterations, fresh evaluations and
+gradients, exact starting MAE and the best local MAE including warm-up.
+The starting point may be cached or recomputed. `tried_new_point` distinguishes
+probing another feasible point from staying at the start. `step_inf` measures
+the largest absolute coordinate change between start and return. The projected
+residuals use the scaled smooth objective. A missing or rejected derivative
+at the returned point gives a null residual, counted separately on success.
+No extra CV solves or gradient calls are made to fill missing values.
 
 ## Staged random and Bayesian search
 

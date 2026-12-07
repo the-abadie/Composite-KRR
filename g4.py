@@ -164,10 +164,55 @@ class Local:
         k = len(self.bounds)
         jac = np.r_[np.zeros(k), np.ones(len(point)-k)]
         constraint = dict(type="eq", fun=lambda z: z[k:].sum()-1., jac=lambda z: jac)
-        result = minimize(self.value, point, jac=self.jac, method="SLSQP",
-                          bounds=[*self.bounds, *([(0., 1.)]*(len(point)-k))],
-                          constraints=constraint, options={"ftol": 1e-9, "maxiter": self.limit})
-        return str(result.message)
+        start = project(point, self.bounds)
+        evals, grads = self.evals, self.grads
+        start_mae = start_pg = last_pg = last_jac_x = None
+        moved = False
+
+        def objective(x):
+            nonlocal start_mae, moved
+            loss = self.value(x)
+            if np.array_equal(self.last, start):
+                if start_mae is None:
+                    start_mae = self.mae
+            else:
+                moved = True
+            return loss
+
+        def gradient(x):
+            nonlocal start_pg, last_pg, last_jac_x
+            g = self.jac(x)
+            last_jac_x = self.last.copy()
+            # A rejected trial has a penalty gradient, not a CV derivative.
+            last_pg = residual(self.last, g, self.bounds) if np.isfinite(self.mae) else None
+            if np.array_equal(self.last, start):
+                start_pg = last_pg
+            return g
+
+        result = None
+        try:
+            result = minimize(objective, point, jac=gradient, method="SLSQP",
+                              bounds=[*self.bounds, *([(0., 1.)]*(len(point)-k))],
+                              constraints=constraint, options={"ftol": 1e-9, "maxiter": self.limit})
+        except Limit:
+            pass
+        end = project(result.x, self.bounds) if result is not None else None
+        end_pg = last_pg if end is not None and np.array_equal(end, last_jac_x) else None
+        success = result is not None and bool(result.success)
+        reason = str(result.message) if result is not None else "evaluation_limit"
+        self.search.event(
+            'g4_slsqp_end', branch=self.branch, cycle=self.cycle, reason=reason,
+            success=success, status=int(result.status) if result is not None else None,
+            iterations=int(result.nit) if result is not None else None,
+            evaluations=self.evals-evals, gradients=self.grads-grads,
+            tried_new_point=moved, step_inf=float(np.max(np.abs(end-start))) if end is not None else None,
+            start_mae=start_mae, best_mae=self.best_mae,
+            start_projected_inf=start_pg, end_projected_inf=end_pg,
+            success_high_residual=success and end_pg is not None and end_pg > PG_TOL,
+            success_no_step=success and not moved)
+        if result is None:
+            raise Limit
+        return reason
 
     def lbfgsb(self, point):
         self.method = 'lbfgsb'
@@ -388,6 +433,10 @@ class Search:
         self.last_progress = 0.0
         self.smoothing = [1e-4*_fold_scale(f) for f in base.folds]
         self.gradients = self.screens = self.rejected = self.probes = 0
+        self.slsqp_stats = dict(calls=0, successes=0, success_no_step=0,
+                                success_high_residual=0, success_no_step_high_residual=0,
+                                success_unknown_residual=0)
+        journal.settings["slsqp"] = self.slsqp_stats
         self.best = SimpleNamespace(stage_name=clock.arm.upper(), best_score_=-np.inf,
                                     cv_results_=dict(params=[], mean_test_score=[], std_test_score=[]))
         self.stage = journal.stage(self.best.stage_name, requested_trials=None,
@@ -405,6 +454,15 @@ class Search:
                     gradient_evaluations=self.gradients, screens=self.screens)
 
     def event(self, event, **kwargs):
+        if event == 'g4_slsqp_end':
+            stats = self.slsqp_stats
+            stats['calls'] += 1
+            if kwargs['success']:
+                stats['successes'] += 1
+                stats['success_no_step'] += kwargs['success_no_step']
+                stats['success_high_residual'] += kwargs['success_high_residual']
+                stats['success_no_step_high_residual'] += kwargs['success_no_step'] and kwargs['success_high_residual']
+                stats['success_unknown_residual'] += kwargs['end_projected_inf'] is None
         self.journal.append(dict(event=event, **self.counts(), **kwargs))
 
     def progress(self, label, *args):

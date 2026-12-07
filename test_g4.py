@@ -11,6 +11,32 @@ from run_config import KRRConfig, run
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
 class G4Tests(unittest.TestCase):
+    def test_slsqp_cached_success_distinguishes_stationarity_without_extra_work(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from g4 import Local
+        point = np.array([0., 0., 1.])
+        for slope in (0., .25):
+            search = Mock(gradients=0)
+            search.best.best_score_ = -1.
+            search.bounds.return_value = np.array([[-2., 2.]]*2)
+            search.trial.return_value = (1., 1.)
+            local = Local(search, None, [0], point, 0, 1, 40)
+            local.value(point)
+            local.grad = np.array([slope, 0., 0.])
+            def immediate(fun, x, *, jac, **kwargs):
+                fun(x)
+                jac(x)
+                return SimpleNamespace(x=x, success=True, nit=1, message='ok', status=0)
+            with patch('g4.minimize', immediate):
+                self.assertEqual(local.slsqp(point), 'ok')
+            event = search.event.call_args.kwargs
+            self.assertEqual(search.trial.call_count, 1)
+            self.assertEqual((event['evaluations'], event['gradients']), (0, 0))
+            self.assertTrue(event['success_no_step'])
+            self.assertEqual(event['end_projected_inf'], slope)
+            self.assertEqual(event['success_high_residual'], bool(slope))
+
     def test_curvature_ranking_and_joint_safeguard(self):
         from types import SimpleNamespace
         from g3 import _rerank, _joint_start, _quadratic
@@ -232,6 +258,14 @@ class G4Tests(unittest.TestCase):
                     if strategy in ('direct', 'directional'):
                         self.assertNotIn('adam', methods)
                 end = next(e for e in events if e['event']=='g4_end')
+                stops = [e for e in events if e['event']=='g4_slsqp_end']
+                summary = json.loads((out/'search_summary.json').read_text())['settings']['slsqp']
+                self.assertEqual(summary['calls'], len(stops))
+                self.assertGreaterEqual(len(stops), 2)
+                self.assertEqual(summary['success_no_step_high_residual'], sum(
+                    e['success_no_step'] and e['success_high_residual'] for e in stops))
+                self.assertEqual(sum(e['evaluations'] for e in stops),
+                                 sum(t['method']=='slsqp' for t in trials))
                 screens = [e for e in events if e['event']=='g4_admission']
                 probes = sum(len(e['probes'])+len(e['joint']) for e in screens)
                 self.assertEqual(end['admission_probes'], probes)
