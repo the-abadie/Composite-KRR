@@ -5,7 +5,7 @@ import numpy as np
 
 from composite_krr.estimator_inputs import resolve_sequence, unpack_sample_matrix
 from kernel_cache import extract_regressor
-from composite_krr.packed_distances import dense_distance
+from composite_krr.packed_distances import PackedDistances, packed_sample
 from kernels import distance_spec_for_kernel, pairwise_self_lp_distance
 from preprocess import make_data_preprocessor
 
@@ -25,6 +25,7 @@ def estimate_gamma_bounds(
     max_samples: int | None = None,
     random_state=None,
     journal=None,
+    centers_out=None,
 ) -> list[tuple[float, float]]:
     component_legal_bounds = _as_component_bounds(
         legal_gamma_bounds,
@@ -50,6 +51,8 @@ def estimate_gamma_bounds(
         )
     )
 
+    if centers_out is not None:
+        centers_out.extend(centers)
     bounds = [
         _narrow_log_bounds_around(center, legal_bounds, decades)
         for center, legal_bounds in zip(centers, component_legal_bounds)
@@ -189,10 +192,8 @@ def _gamma_center_from_distance_medians(
 
 
 def _positive_finite_median(values, *, max_values: int = 2_000_000, device=None) -> float:
-    from composite_krr.cv_memory import enabled
-    from composite_krr.packed_distances import PackedDistances, packed_sample
     if isinstance(values, PackedDistances):
-        values = packed_sample(values, max_values) if enabled("tiled") else dense_distance(values)
+        values = packed_sample(values, max_values)
     if _is_torch_tensor(values):
         return _positive_finite_median_torch(values, max_values=max_values, device=device)
 

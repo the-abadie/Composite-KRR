@@ -72,14 +72,19 @@ def packed_sample(distance, max_values):
     torch = require_torch()
     n, panel = distance.shape[0], distance.panel_size
     step = max(1, (n*n + max_values - 1) // max_values)
-    index = torch.arange(0, n*n, step, device=distance.device)
-    row, col = index // n, index % n
-    # Mirror off-diagonal panels only. Diagonal tiles are stored in full.
-    swap = (col // panel) > (row // panel)
-    i, j = torch.where(swap, col, row), torch.where(swap, row, col)
-    start = (i // panel) * panel
-    width = (start + panel).clamp_max_(n)
-    return distance.values[start * (start + panel) // 2 + (i - start) * width + j]
+    sample = distance.values.new_empty((n*n + step - 1) // step)
+    # Bound the temporary int64 lookup tables even for two million samples.
+    for offset in range(0, len(sample), 2**18):
+        end = min(offset + 2**18, len(sample))
+        index = torch.arange(offset, end, device=distance.device).mul_(step)
+        row, col = index // n, index % n
+        # Mirror off-diagonal panels only. Diagonal tiles are stored in full.
+        swap = (col // panel) > (row // panel)
+        i, j = torch.where(swap, col, row), torch.where(swap, row, col)
+        start = (i // panel) * panel
+        width = (start + panel).clamp_max_(n)
+        sample[offset:end] = distance.values[start * (start + panel) // 2 + (i - start) * width + j]
+    return sample
 
 
 def direct_packed(X, *, p, squared, block_size, dtype, device, panel_size=512):

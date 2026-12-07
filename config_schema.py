@@ -224,10 +224,12 @@ class FamilySchedule(ConfigModel):
 
 
 class G4Budget(ConfigModel):
+    prune_trial_weights: bool = Field(default=False,
+        description="Zero weights below 1e-12 and renormalize each local CV trial, retaining weight gradients.")
     low_gain_stopping: bool = Field(default=True,
         description="After two or more cycles, stop if CV MAE falls by <0.25% this cycle or <0.50% in each of the last two.")
     final_diagnostic_screen: bool = Field(default=False,
-        description="Check convergence once more after the last allowed refinement cycle.")
+        description="Check convergence at the cycle limit or a low-gain stop.")
     screening_strategy: Literal["s1", "s2", "s2b2", "b2", "b3"] | None = Field(
         default=None, exclude_if=lambda v: v is None,
         description="A6 screening experiment: five or eight extra metrics, optional repeated scales, or multiscale screening.")

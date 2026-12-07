@@ -241,7 +241,7 @@ def _joint_start(x, n, masses, incumbent, probe):
 
 def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, epsilons, *,
            diagnostics=None, profile=None, strategy=None, channels=None, admission=None, source_blocks=None,
-           restore=False, screening=None):
+           restore=False, screening=None, centers=None):
     """Prune zeroes, rank inactive families with one shared adjoint per fold and admit up to four."""
     from g1 import evaluate
     original = params[prefix+"kernel_weights"]
@@ -295,7 +295,8 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
         diagnostics.update(point=x, gradient=gradient, blocks=[r[0] for r in live],
                            n_powers=len(x)-2*len(live)-1)
     baseline = gradient[-len(live):] @ x[-len(live):]
-    centers = _gamma_centers_from_distance_cache(base, legal)
+    if centers is None:
+        centers = _gamma_centers_from_distance_cache(base, legal)
     ranked = []
     # Never build a second cache for a radial profile on the same geometry.
     for i in range(base.n_components):

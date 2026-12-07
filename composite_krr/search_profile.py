@@ -23,15 +23,19 @@ class SearchProfile:
         self.calls[name] += 1
         if self.stream is None:
             start = perf_counter()
-            yield
-            self.seconds[name] += perf_counter() - start
+            try:
+                yield
+            finally:
+                self.seconds[name] += perf_counter() - start
         else:
             start = self.cuda.Event(enable_timing=True)
             end = self.cuda.Event(enable_timing=True)
             start.record(self.stream)
-            yield
-            end.record(self.stream)
-            self.pending.append((name, start, end))
+            try:
+                yield
+            finally:
+                end.record(self.stream)
+                self.pending.append((name, start, end))
 
     def collect(self):
         # Called after the existing device-to-host result copy or final sync.

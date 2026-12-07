@@ -1,6 +1,7 @@
 """Convergence diagnostics and evaluation-limited multistart mixture search."""
 import logging
 from contextlib import nullcontext
+from dataclasses import replace
 from time import perf_counter
 from types import SimpleNamespace
 
@@ -11,7 +12,8 @@ from scipy.stats import qmc
 
 from composite_krr.torch_runtime import require_torch
 from g1 import FoldCholeskyError, _contract, _fold_scale, _starts, evaluate
-from g3 import expand
+from g3 import PRUNE_WEIGHT, expand
+from target_readout import ReadoutInverse
 from postprocess import attach_random_search_history
 
 logger = logging.getLogger("search")
@@ -136,8 +138,18 @@ class Local:
         self.adam_squares = np.zeros_like(point)
         self.adam_samples = 0
 
-    def value(self, x):
+    def trial_point(self, x):
         x = project(x, self.bounds)
+        if self.search.clock.limits.prune_trial_weights is True:
+            weights = x[len(self.bounds):]
+            tiny = (weights > 0) & (weights < PRUNE_WEIGHT)
+            if tiny.any():
+                weights[tiny] = 0.
+                weights /= weights.sum()
+        return x
+
+    def value(self, x):
+        x = self.trial_point(x)
         if self.last is None or not np.array_equal(x, self.last):
             if self.evals >= self.limit:
                 raise Limit
@@ -192,7 +204,7 @@ class Local:
             return point + diagonal*z if scaled else z
 
         constraint = dict(type="eq", fun=lambda z: physical(z)[k:].sum()-1., jac=lambda z: jac)
-        start = project(point, self.bounds)
+        start = self.trial_point(point)
         evals, grads = self.evals, self.grads
         start_mae = start_pg = last_pg = last_jac_x = None
         moved = False
@@ -226,7 +238,7 @@ class Local:
                               constraints=constraint, options={"ftol": 1e-9, "maxiter": self.limit})
         except Limit:
             pass
-        end = project(physical(result.x), self.bounds) if result is not None else None
+        end = self.trial_point(physical(result.x)) if result is not None else None
         end_pg = last_pg if end is not None and np.array_equal(end, last_jac_x) else None
         success = result is not None and bool(result.success)
         reason = str(result.message) if result is not None else "evaluation_limit"
@@ -329,6 +341,8 @@ class Local:
         for _ in range(min(10, self.limit - 1)):
             x = point.copy()
             x[-n:] += t * direction
+            if self.search.clock.limits.prune_trial_weights is True:
+                x = self.trial_point(x)
             mae, loss = self.search.trial(self.cache, self.blocks, x, self.branch,
                                           self.cycle, self.method)
             self.evals += 1
@@ -376,6 +390,12 @@ class Local:
             name = list(groups)[turn % len(groups)]
             if not joint and not rates[name]:
                 continue
+            # At the warm-up limit only the score can affect the handoff.
+            # SLSQP can still request this point's cached adjoints.
+            if self.evals + 1 == steps and self.refinement != 'r1b':
+                self.value(x)
+                if self.evals >= steps:
+                    break
             grad = self.jac(x)
             if self.evals >= steps:
                 break
@@ -432,6 +452,9 @@ class Local:
         calibrate = self.strategy in ('calibrated', 'adaptive')
         for t in range(1, steps+1):
             if (safeguard or calibrate) and self.evals >= steps:
+                break
+            if t == steps and self.refinement != 'r1b' and not (safeguard or calibrate):
+                self.value(x)
                 break
             grad = self.jac(x)
             if residual(x, grad, self.bounds) <= PG_TOL:
@@ -631,7 +654,8 @@ def early_expansions(search, challenger, screen, budget):
     return gains
 
 
-def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *, build_alternate=None, source_blocks=None):
+def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
+             build_alternate=None, source_blocks=None, gamma_centers=None):
     source_blocks = source_blocks or tuple(range(cache.n_components))
     search = Search(cache, alpha_bounds, prior, legal, prefix, journal, clock, source_blocks)
     budget = clock.limits
@@ -645,12 +669,21 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     strategy = getattr(budget, "metric_strategy", None)
     span = np.r_[hi-lo, np.ones(n)]
     if strategy in ("m1", "m4a", "m4c"):
-        from dataclasses import replace
         cache = replace(cache, kernel_types=["power:2.0" if f == "rbf" else f for f in cache.kernel_types])
         # Identical Sobol starts to H20. Release p during gradient refinement.
         exponents = np.tile(powers(cache.kernel_types), (len(points), 1))
         points = np.column_stack((points[:, :n+1], exponents, points[:, n+1:]))
         span = np.r_[span, np.ones(exponents.shape[1])]
+    if getattr(cache, "target_readout", None) is not None:
+        folds = []
+        for fold in cache.folds:
+            inverse = fold.target_transformer
+            target = fold.y_train_transformed
+            readout = ReadoutInverse(inverse.transformer, target.new_tensor(inverse.scale),
+                                     target.new_tensor(inverse.baseline), inverse.fitted_readout_record,
+                                     inverse.training_sd)
+            folds.append(replace(fold, target_transformer=readout))
+        cache = replace(cache, folds=folds)
     from composite_krr.cv_memory import balance_validation, mark
     balance_validation((cache, i) for i in blocks)
     logger.info("%s | 96 Sobol candidates | %d starts | up to %d cycles",
@@ -670,7 +703,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     search.progress('initial refinement')
     extras, gains = {}, []
 
-    def screen(screened, cycle):
+    def screen(screened, cycle, *, diagnostic=False):
         mark(f"screen_{cycle}")
         diag = {}
         profile = getattr(clock, 'profile', None)
@@ -678,10 +711,11 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
             mix, blocks, x = expand(cache, extras, screened, prefix, legal,
                                     build_alternate, lambda: False, journal, cycle, search.smoothing,
                                     diagnostics=diag, profile=profile, strategy=strategy, source_blocks=source_blocks,
+                                    centers=gamma_centers,
                                     screening=getattr(budget, "screening_strategy", None),
                                     restore=getattr(budget, "refinement_strategy", None) == "r3",
                                     admission=getattr(budget, "admission_strategy", None)
-                                    if cycle <= budget.cycles else None,
+                                    if not diagnostic else None,
                                     channels=getattr(clock, "wasserstein_channels", {}))
         if diag.get('admission_probes'):
             search.probes += diag['admission_probes']
@@ -703,16 +737,19 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     detect_duplicates = budget.alternative_restart or clock.arm in ('g4rescue', 'g4h20')
     last_check = budget.cycles + int(budget.final_diagnostic_screen)
     for cycle in range(len(gains)+1, last_check+1):
-        if cycle <= budget.cycles and budget.low_gain_stopping and low_gain(gains):
+        diagnostic = cycle > budget.cycles
+        if not diagnostic and budget.low_gain_stopping and low_gain(gains):
             reason = 'low_gain'
-            break
+            if not budget.final_diagnostic_screen:
+                break
+            diagnostic = True
         before = -search.best.best_score_
         scale = max(before, 1e-15)
         # Search.trial replaces the incumbent dict only on strict CV improvement.
         reuse = detect_duplicates and screened is search.best.best_params_
         if not reuse:
             screened = search.best.best_params_
-            mix, blocks, x, diag = screen(screened, cycle)
+            mix, blocks, x, diag = screen(screened, cycle, diagnostic=diagnostic)
             bounds = search.bounds(diag['blocks'])
             if diag.get("n_powers"):
                 bounds = np.vstack((bounds, [[1., 2.]] * diag["n_powers"]))
@@ -724,7 +761,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         if passed:
             reason = 'converged'
             break
-        if cycle > budget.cycles:
+        if diagnostic:
             break
         point = x
         rescue = False

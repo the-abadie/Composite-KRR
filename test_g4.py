@@ -11,6 +11,54 @@ from run_config import KRRConfig, run
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
 class G4Tests(unittest.TestCase):
+    def test_trial_pruning_keeps_weight_coordinate_and_reuses_adjoint(self):
+        from unittest.mock import Mock, patch
+        from config_schema import G4Budget
+        from g4 import Local
+        search = Mock(gradients=0)
+        search.best.best_score_ = -1.
+        search.bounds.return_value = np.array([[-2., 2.]]*3)
+        search.trial.return_value = (1., 1.)
+        point = np.array([0., 0., 0., 1.-1e-13, 1e-13])
+        for enabled in (False, True):
+            search.clock.limits = G4Budget(prune_trial_weights=enabled)
+            local = Local(search, None, [0, 1], point, 0, 1, 10)
+            local.value(point)
+            self.assertEqual(local.last[-1] == 0., enabled)
+            self.assertEqual(local.last[-2:].sum(), 1.)
+            with patch('g4.deferred_gradient', return_value=np.array([0., 0., 0., 0., -1.])):
+                self.assertEqual(local.jac(point)[-1], -1.)
+            self.assertEqual(local.evals, 1)
+            local.value(np.array([0., 0., 0., 1.-1e-12, 1e-12]))
+            self.assertEqual(local.last[-1], 1e-12)
+
+    def test_failed_phase_retains_timing(self):
+        from composite_krr.search_profile import SearchProfile
+        import torch
+        profile = SearchProfile(torch.device('cpu'))
+        with self.assertRaises(ArithmeticError), profile.phase('cholesky'):
+            raise ArithmeticError()
+        self.assertEqual(profile.calls['cholesky'], 1)
+        self.assertIn('cholesky', profile.summary()['seconds'])
+
+    def test_last_adam_score_defers_gradient_until_requested(self):
+        from unittest.mock import Mock, patch
+        from g4 import Local
+        search = Mock(gradients=0)
+        search.best.best_score_ = -1.
+        search.bounds.return_value = np.array([[-2., 2.]]*2)
+        search.trial.return_value = (1., 1.)
+        start = np.array([0., 0., 1.])
+        for strategy in (None, 'decoupled'):
+            local = Local(search, None, [0], start, 0, 1, 5)
+            local.strategy = strategy
+            with patch('g4.deferred_gradient', return_value=np.ones(3)) as gradient:
+                local.adam(start, 1)
+                gradient.assert_not_called()
+                local.jac(local.best_x)
+                gradient.assert_called_once()
+                self.assertEqual(local.evals, 1)
+
     def test_refinement_coordinates(self):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
@@ -496,10 +544,12 @@ class G4Tests(unittest.TestCase):
             search.stage.finish.assert_called_once_with(stop_reason='duplicate_stall')
 
         budget.alternative_restart = False
-        for arm, expected, stop in [('g4rescue', [False, True], 'duplicate_stall'),
-                                    ('g4h20', [False], 'duplicate_stall'),
-                                    ('g4s', [False, False], 'low_gain')]:
+        for arm, expected, stop, diagnostic in [('g4rescue', [False, True], 'duplicate_stall', False),
+                                                ('g4h20', [False], 'duplicate_stall', False),
+                                                ('g4s', [False, False], 'low_gain', False),
+                                                ('g4s', [False, False], 'low_gain', True)]:
             budget.low_gain_stopping = stop == 'low_gain'
+            budget.final_diagnostic_screen = diagnostic
             search = Mock(screens=0, gradients=0, lead=1)
             search.bounds.return_value = bounds
             search.trial.return_value = (1., 1.)
@@ -508,7 +558,7 @@ class G4Tests(unittest.TestCase):
                   patch('g4.expand', side_effect=screen) as expand, patch('g4.attach_random_search_history')):
                 g4.optimize(SimpleNamespace(n_components=2), [1.,2.], [[1.,2.]]*2,
                             None, 12, '', None, SimpleNamespace(limits=budget, arm=arm))
-            self.assertEqual(expand.call_count, 2 if arm == 'g4s' else 1)
+            self.assertEqual(expand.call_count, 2 + int(diagnostic) if arm == 'g4s' else 1)
             calls = local.return_value.run.call_args_list
             self.assertEqual([c.kwargs['rescue'] for c in calls[2:]], expected)
             self.assertEqual(sum(c.args[0]=='g4_rescue' for c in search.event.call_args_list), sum(expected))

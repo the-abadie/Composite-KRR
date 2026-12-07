@@ -739,6 +739,7 @@ def staged_random_search_cv(
             if journal is not None:
                 journal.settings["kernel_block_selection"] = selection
                 journal.append(dict(event="kernel_block_selection", **selection))
+        gamma_centers = []
         gamma_prior_bounds = estimate_gamma_bounds(
             estimator,
             X,
@@ -749,6 +750,7 @@ def staged_random_search_cv(
             dtype=distance_dtype,
             block_size=distance_block_size,
             max_samples=gamma_prior_max_samples,
+            centers_out=gamma_centers,
             random_state=random_state,
             journal=journal,
         )
@@ -792,8 +794,10 @@ def staged_random_search_cv(
 
         if search_clock is not None:
             if search_clock.arm != "control":
+                optimizer_options = {}
                 if search_clock.arm.startswith("g4"):
                     from g4 import optimize
+                    optimizer_options["gamma_centers"] = gamma_centers
                 else:
                     from g1 import optimize
                 start = stage_clock()
@@ -802,7 +806,7 @@ def staged_random_search_cv(
                 distance_cache = scoring_distance_cache = None
                 stage = optimize(pending_cache.pop(), alpha_bounds, gamma_prior_bounds,
                                  component_gamma_bounds, random_state, prefix, journal, search_clock,
-                                 build_alternate=build_alternate, source_blocks=source_blocks)
+                                 build_alternate=build_alternate, source_blocks=source_blocks, **optimizer_options)
                 search_clock.finish(journal)
                 mark("refit")
                 timings = [(time_cache_start, time_cache_end, cache_timing_label),

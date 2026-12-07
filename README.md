@@ -432,7 +432,7 @@ SLSQP. Set these two fields together under `search`. No sibling run is needed.
 {
   "paired_optimizer": "g4s",
   "g4_budget": {"starts": 3, "initial_evaluations": 160, "cycles": 4, "cycle_evaluations": 200,
-                "low_gain_stopping": true}
+                "low_gain_stopping": true, "prune_trial_weights": false}
 }
 ```
 
@@ -578,7 +578,11 @@ for how to reconcile the totals.
 The Torch gradient search skips exactly zero-weight terms when building
 training and validation kernels. Their bandwidth derivatives are zero.
 The weight derivative still needs the term so the optimizer can reactivate
-it. During local refinement, tiny positive weights stay active. Additive
+it. During local refinement, tiny positive weights stay active by default.
+Set `search.g4_budget.prune_trial_weights` to `true` to round weights strictly
+below `1e-12` to zero and renormalize each local trial before scoring.
+The journal records the evaluated weights. Terms retain their optimizer
+coordinates and weight derivatives until the next screen. Additive
 Torch refits and predictions skip zero terms. Product models retain bases
 needed by interactions.
 
@@ -676,7 +680,8 @@ with search seconds, cumulative evaluations and stop reasons. Each fresh screen
 counts as one objective and gradient evaluation. A reused screen adds neither. A trial records counters
 before its optional subsequent Jacobian. By default the last refinement
 ends with `cycle_limit`. Set `search.g4_budget.final_diagnostic_screen`
-to `true` to check the final incumbent for convergence after that refinement.
+to `true` to check the incumbent for convergence at the cycle limit or
+when the low-gain rule fires.
 The check can report `converged` and leaves the selected model intact.
 Compare time to accuracy using only exact inner-CV trials.
 

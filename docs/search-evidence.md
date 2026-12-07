@@ -30,11 +30,12 @@ their own counter. Read the last complete event on the relevant timer.
 A job's elapsed time also includes startup, distance caching, refit and reporting.
 
 The `low_gain` stop uses the fractional CV MAE reductions in `g4_cycle_end`
-and records them in `g4_end.gains`. It skips the next screen, so the last
+and records them in `g4_end.gains`. By default it skips the next screen, so the last
 `g4_check` describes the incumbent entering the last completed cycle.
-Set `search.g4_budget.final_diagnostic_screen` to `true` for a check at
-`cycles + 1` after exhausting the budget. Earlier engine revisions performed
-this extra check automatically.
+Set `search.g4_budget.final_diagnostic_screen` to `true` for a check after
+the last completed cycle at a low-gain stop or the budget ceiling. A passing
+check records `converged`. Earlier engine revisions automatically checked
+at the budget ceiling.
 
 The bandwidth priors and initial search bounds follow `active_blocks` order.
 Trial and selected `kernel_blocks`, screen directions, admission probes and

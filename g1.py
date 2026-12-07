@@ -194,8 +194,9 @@ def _inverse_and_slope(transformer, values):
     """Return original-unit predictions and their derivatives w.r.t. model outputs."""
     if isinstance(transformer, ReadoutInverse):
         residual, slope = _inverse_and_slope(transformer.transformer, values)
-        n = values.new_tensor(transformer.scale).flatten()
-        reference = values.new_tensor(transformer.baseline).flatten()
+        torch = require_torch()
+        n = torch.as_tensor(transformer.scale, dtype=values.dtype, device=values.device).flatten()
+        reference = torch.as_tensor(transformer.baseline, dtype=values.dtype, device=values.device).flatten()
         return residual * n + reference, slope * n
     if hasattr(transformer, "named_steps") and "log" in transformer.named_steps:
         scaler = transformer.named_steps["scaler"]

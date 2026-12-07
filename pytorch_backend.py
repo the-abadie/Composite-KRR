@@ -770,6 +770,8 @@ def _inverse_standard_scaler_pytorch(transformer, values):
     n_targets = 1 if values.ndim == 1 else int(values.shape[-1])
     if scale.size not in {1, n_targets} or mean.size not in {1, n_targets}:
         return None
+    if scale.size == mean.size == 1:
+        return values * float(scale[0]) + float(mean[0])
 
     broadcast_shape = [1] * values.ndim
     broadcast_shape[-1] = scale.size
