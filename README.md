@@ -322,6 +322,28 @@ the kernels on the compute device, including CUDA and batched packed CV.
 Matérn uses a temporary polynomial buffer of at most 64 MiB for contiguous
 float64 batches during inference and CV. Alignment reporting runs on CPU.
 
+### Optimizer names for comparisons
+
+Use **Staged Bayes** for the original optimizer and **KITE** (Kernel
+Improvement through Tuning and Expansion) for the gradient-based lineage.
+These are reporting labels. Keep the original configuration keys, study
+IDs and source revisions when reproducing a run.
+
+| Report label | Historical reference | Defining change |
+|---|---|---|
+| Staged Bayes | Original G1 `control` | Staged random search followed by recentered Bayesian rounds |
+| KITE Alpha | G1 | Sobol starts and gradient-based SLSQP refinement |
+| KITE Beta | G3 | Screen and admit new kernel terms, then refine the mixture jointly |
+| KITE Gamma | G4-H20 + M4a (A0) | Hybrid Adam–SLSQP refinement with adaptive distance selection |
+| KITE 0.5 | A6 | Calibrate Adam steps separately for weights and continuous parameters |
+| KITE 1.0 | A6 + S2 + E4 with low-gain stopping | Screen more block–distance pairs, prune trial weights below 1e-12 and stop on small CV gains |
+
+Report distance storage separately, for example **KITE 1.0 / standard**
+(float64), **KITE 1.0 / offload** (M1, float64 with CPU offloading) or
+**KITE 1.0 / compact** (M2, float32 CV distance storage with float64
+kernel arithmetic and solves). Here M1 and M2 refer to memory experiments.
+The H20 metric strategies named `m1` and `m2` are independent settings.
+
 ### Time-matched gradient searches
 
 Set `search.paired_optimizer` to `"control"` and then
