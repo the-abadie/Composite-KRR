@@ -431,7 +431,8 @@ SLSQP. Set these two fields together under `search`. No sibling run is needed.
 ```json
 {
   "paired_optimizer": "g4s",
-  "g4_budget": {"starts": 3, "initial_evaluations": 160, "cycles": 4, "cycle_evaluations": 200}
+  "g4_budget": {"starts": 3, "initial_evaluations": 160, "cycles": 4, "cycle_evaluations": 200,
+                "low_gain_stopping": true}
 }
 ```
 
@@ -655,6 +656,13 @@ and clipped to bounds, and blend 10% uniform mass into the weights.
 An unchanged incumbent reuses its screen. A further duplicate stops as
 `duplicate_stall` unless convergence already passed. The `g4_restart`
 event records both points. Neither the cycle nor evaluation cap increases.
+
+By default, after at least two completed expansion cycles, G4 stops before
+the next screen if the latest reduction in best inner-CV MAE is below 0.25%
+or each of the last two reductions is below 0.50%. Each reduction is relative
+to the best MAE entering that cycle. The stop reason is `low_gain`.
+Set `search.g4_budget.low_gain_stopping` to `false` to disable this rule.
+The default ceiling is four cycles. Duplicate detection can still stop earlier.
 
 At the start of each cycle, divide the smoothed
 gradient and screened directional derivatives by the incumbent CV MAE

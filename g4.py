@@ -81,6 +81,11 @@ def converged(pg, slope, gains):
             and len(gains) >= 2 and max(gains[-2:]) < GAIN_TOL)
 
 
+def low_gain(gains):
+    """Check fractional reductions in incumbent CV MAE after complete cycles."""
+    return len(gains) >= 2 and (gains[-1] < 0.0025 or max(gains[-2:]) < 0.005)
+
+
 def deferred_gradient(cache, x, vectors, *, profile=None):
     """Contract cached adjoints only when a line search actually requests the Jacobian."""
     torch = require_torch()
@@ -698,6 +703,9 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     detect_duplicates = budget.alternative_restart or clock.arm in ('g4rescue', 'g4h20')
     last_check = budget.cycles + int(budget.final_diagnostic_screen)
     for cycle in range(len(gains)+1, last_check+1):
+        if cycle <= budget.cycles and budget.low_gain_stopping and low_gain(gains):
+            reason = 'low_gain'
+            break
         before = -search.best.best_score_
         scale = max(before, 1e-15)
         # Search.trial replaces the incumbent dict only on strict CV improvement.

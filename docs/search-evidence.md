@@ -29,7 +29,9 @@ fresh screens, rejected evaluations and admission probes. Gradient calls have
 their own counter. Read the last complete event on the relevant timer.
 A job's elapsed time also includes startup, distance caching, refit and reporting.
 
-The default `g4_check` describes the incumbent entering a refinement cycle.
+The `low_gain` stop uses the fractional CV MAE reductions in `g4_cycle_end`
+and records them in `g4_end.gains`. It skips the next screen, so the last
+`g4_check` describes the incumbent entering the last completed cycle.
 Set `search.g4_budget.final_diagnostic_screen` to `true` for a check at
 `cycles + 1` after exhausting the budget. Earlier engine revisions performed
 this extra check automatically.

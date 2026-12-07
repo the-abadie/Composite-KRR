@@ -224,6 +224,8 @@ class FamilySchedule(ConfigModel):
 
 
 class G4Budget(ConfigModel):
+    low_gain_stopping: bool = Field(default=True,
+        description="After two or more cycles, stop if CV MAE falls by <0.25% this cycle or <0.50% in each of the last two.")
     final_diagnostic_screen: bool = Field(default=False,
         description="Check convergence once more after the last allowed refinement cycle.")
     screening_strategy: Literal["s1", "s2", "s2b2", "b2", "b3"] | None = Field(

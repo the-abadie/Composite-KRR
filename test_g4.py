@@ -409,6 +409,17 @@ class G4Tests(unittest.TestCase):
             self.assertLessEqual(local.evals, cap)
             self.assertEqual(search.trial.call_count, local.evals)
 
+    def test_low_gain_stopping(self):
+        from config_schema import G4Budget
+        from g4 import low_gain
+        self.assertTrue(G4Budget().low_gain_stopping)
+        self.assertFalse(low_gain([0.]))
+        self.assertTrue(low_gain([.01, .00249]))
+        self.assertTrue(low_gain([.02, .0049, .0049]))
+        self.assertFalse(low_gain([.01, .0025]))
+        self.assertFalse(low_gain([.005, .004]))
+        self.assertFalse(low_gain([.004, .005]))
+
     def test_stationarity(self):
         from g4 import converged, residual
         bounds = np.array([[-2., 2.]])
@@ -463,7 +474,8 @@ class G4Tests(unittest.TestCase):
                                min_slope=-1., capacity=False, added=1)
             return SimpleNamespace(kernel_types=['rbf', 'laplacian']), [0, 1], x
         budget = SimpleNamespace(starts=2, initial_evaluations=3, cycles=4,
-                                 cycle_evaluations=5, alternative_restart=True, final_diagnostic_screen=False)
+                                 cycle_evaluations=5, alternative_restart=True, final_diagnostic_screen=False,
+                                 low_gain_stopping=False)
         for arm in ('g4s', 'g4l', 'g4h', 'g4a'):
             search = Mock(screens=0, gradients=0, lead=1)
             search.bounds.return_value = bounds
@@ -484,7 +496,10 @@ class G4Tests(unittest.TestCase):
             search.stage.finish.assert_called_once_with(stop_reason='duplicate_stall')
 
         budget.alternative_restart = False
-        for arm, expected in [('g4rescue', [False, True]), ('g4h20', [False])]:
+        for arm, expected, stop in [('g4rescue', [False, True], 'duplicate_stall'),
+                                    ('g4h20', [False], 'duplicate_stall'),
+                                    ('g4s', [False, False], 'low_gain')]:
+            budget.low_gain_stopping = stop == 'low_gain'
             search = Mock(screens=0, gradients=0, lead=1)
             search.bounds.return_value = bounds
             search.trial.return_value = (1., 1.)
@@ -493,11 +508,11 @@ class G4Tests(unittest.TestCase):
                   patch('g4.expand', side_effect=screen) as expand, patch('g4.attach_random_search_history')):
                 g4.optimize(SimpleNamespace(n_components=2), [1.,2.], [[1.,2.]]*2,
                             None, 12, '', None, SimpleNamespace(limits=budget, arm=arm))
-            self.assertEqual(expand.call_count, 1)
+            self.assertEqual(expand.call_count, 2 if arm == 'g4s' else 1)
             calls = local.return_value.run.call_args_list
             self.assertEqual([c.kwargs['rescue'] for c in calls[2:]], expected)
             self.assertEqual(sum(c.args[0]=='g4_rescue' for c in search.event.call_args_list), sum(expected))
-            search.stage.finish.assert_called_once_with(stop_reason='duplicate_stall')
+            search.stage.finish.assert_called_once_with(stop_reason=stop)
 
     def test_hybrid_handoff_uses_best_point_and_shared_cap(self):
         from unittest.mock import Mock
