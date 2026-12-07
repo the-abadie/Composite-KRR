@@ -210,7 +210,7 @@ def _joint_start(x, n, masses, incumbent, probe):
 
 
 def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, epsilons, *,
-           diagnostics=None, profile=None, strategy=None, channels=None, admission=None, source_blocks=None):
+           diagnostics=None, profile=None, strategy=None, channels=None, admission=None, source_blocks=None, restore=False):
     """Prune zeroes, rank inactive families with one shared adjoint per fold and admit up to four."""
     from g1 import evaluate
     original = params[prefix+"kernel_weights"]
@@ -233,6 +233,15 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
         for i in range(base.n_components):
             if i not in live_base:
                 set_resident(base, i, False)
+        # A different R3 branch may have evicted an incumbent geometry.
+        if restore:
+            for i in sorted(live_base):
+                set_resident(base, i, True)
+    if restore:
+        for i, family, _, _ in live:
+            key = i, metric_of(family)
+            if key in needed and key not in extras:
+                extras[key] = build(i, family)
 
     def point(terms):
         return np.r_[np.log(params[prefix+"alpha"]), np.log([r[2] for r in terms]),

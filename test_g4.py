@@ -11,6 +11,101 @@ from run_config import KRRConfig, run
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
 class G4Tests(unittest.TestCase):
+    def test_refinement_coordinates(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from g4 import Local
+        x = np.array([.1, .2, .3, .4, .6])
+        grad = np.array([2., 4., 8., 1001., 999.])
+        for mode in ("r1a", "r1b"):
+            search = Mock(refinement=mode, gradients=0)
+            search.best.best_score_ = -1.
+            search.bounds.return_value = np.array([[-2., 2.]]*3)
+            search.trial.side_effect = lambda cache, blocks, p, *args: (1., 1. + (p-x)@grad)
+            local = Local(search, None, [0, 1], x, 0, 1, 30)
+            local.method = "adam"
+            with patch("g4.deferred_gradient", return_value=grad):
+                local.jac(x)
+            local.method = "slsqp"
+
+            def inspect(fun, z, *, jac, bounds, constraints, **kwargs):
+                d = 1./np.sqrt([2., 4., 8., 1., 1.]) if mode == "r1b" else np.ones(5)
+                np.testing.assert_allclose(jac(z), d*[2., 4., 8., 1., -1.])
+                np.testing.assert_allclose(np.diff(bounds).ravel()*d, [4., 4., 4., 1., 1.])
+                direction = np.array([.1, -.2, .3, .25, -.25])/d
+                self.assertAlmostEqual(constraints["fun"](z+direction), 0.)
+                self.assertAlmostEqual(constraints["jac"](z)@direction, 0.)
+                slope = jac(z)@direction
+                self.assertAlmostEqual((fun(z+1e-4*direction)-fun(z-1e-4*direction))/2e-4, slope)
+                return SimpleNamespace(x=z, success=True, nit=1, message='ok', status=0)
+
+            with patch("g4.minimize", inspect):
+                local.slsqp(x)
+            np.testing.assert_array_equal(grad, [2., 4., 8., 1001., 999.])
+
+    def test_recovery_backtracks_and_restarts_within_budget(self):
+        from unittest.mock import Mock, patch
+        from g4 import Local
+        search = Mock(refinement="r2", gradients=0)
+        search.bounds.return_value = np.array([[-2., 2.]]*2)
+        search.best.best_score_ = -1.
+        search.trial.side_effect = lambda cache, blocks, x, *args: (1.+x[0]**2,)*2
+        start = np.array([.5, 0., 1.])
+        local = Local(search, None, [0], start, 0, 1, 4)
+        local.value(start)
+        with patch("g4.deferred_gradient", side_effect=lambda c,x,*a,**kw: np.array([2*x[0],0.,0.])), \
+                patch.object(local, "slsqp", return_value="ok") as restart:
+            local.recover("stalled")
+        restart.assert_called_once()
+        np.testing.assert_allclose(restart.call_args.args[0], [.3, 0., 1.])
+        self.assertEqual(local.evals, 4)
+        self.assertAlmostEqual(local.best_mae, 1.09)
+
+    def test_refinement_arms_and_two_branch_budget(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            x = np.random.default_rng(2).normal(size=(45, 3))
+            for name, data in [('x', x), ('z', x**2), ('y', np.exp(x[:, 0] + x[:, 2]**2/4))]:
+                np.save(root/f'{name}.npy', data)
+            reference = None
+            for arm in (None, 'r1a', 'r1b', 'r2', 'r3'):
+                out = root/str(arm)/'g4h20'/'seed_1'
+                cfg = KRRConfig.from_mapping(dict(
+                    descriptors=[dict(id=k, path=str(root/f'{k}.npy'), kernel=f)
+                                 for k, f in [('x','rbf'), ('z','laplacian')]],
+                    target=dict(path=str(root/'y.npy'), normalization='log_standard'),
+                    split=dict(mode='random', n_train=36, n_folds=3),
+                    search=dict(paired_optimizer='g4h20', g4_budget=dict(starts=3, initial_evaluations=15,
+                        expansion_strategy='decoupled', refinement_strategy=arm,
+                        cycles=4, cycle_evaluations=40, metric_strategy='m4a')),
+                    execution=dict(backend='pytorch', n_jobs=1, torch=dict(device='cpu'),
+                                   distance_cache=dict(n_jobs=1, storage='device_packed')),
+                    reporting=dict(search_profile=True), output=dict(directory=str(out)), verbosity=0))
+                if arm == "r3":
+                    with self.assertRaises(ValueError):
+                        cfg.with_overrides({"search.g4_budget.cycle_evaluations": 41})
+                run(cfg)
+                events = list(map(json.loads, (out/'search_history.jsonl').read_text().splitlines()))
+                trials = [r for r in events if r['event']=='trial']
+                sobol = [r['mean_score'] for r in trials if r['method']=='sobol']
+                if reference is None:
+                    reference = sobol
+                self.assertEqual(sobol, reference)
+                self.assertLessEqual(len(trials), 96+45+160)
+                self.assertEqual(any(r['event']=='g4_scaling' for r in events), arm=='r1b')
+                if arm == 'r3':
+                    early = [r for r in events if r['event']=='g4_beam_branch']
+                    self.assertEqual([r['cycle'] for r in early], [1,1,2,2])
+                    self.assertEqual(len({r['branch'] for r in early}), 2)
+                    for e in early:
+                        rows = [r for r in trials if r['branch']==e['branch'] and r['cycle']<e['cycle']]
+                        self.assertAlmostEqual(-max(r['mean_score'] for r in rows), e['initial_mae'])
+                    self.assertTrue(all(r['evaluations'] <= 20 for r in events
+                                        if r['event']=='g4_local_end' and r['cycle'] in (1,2)))
+                    winner = next(r['winner'] for r in events if r['event']=='g4_beam_end')
+                    self.assertTrue(all(r['branch']==winner for r in trials if r['cycle']>2))
+                self.assertTrue(np.isfinite(np.load(out/'y_predictions.npy')).all())
+
     def test_slsqp_cached_success_distinguishes_stationarity_without_extra_work(self):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch

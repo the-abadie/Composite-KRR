@@ -224,6 +224,9 @@ class FamilySchedule(ConfigModel):
 
 
 class G4Budget(ConfigModel):
+    refinement_strategy: Literal["r1a", "r1b", "r2", "r3"] | None = Field(
+        default=None, exclude_if=lambda v: v is None,
+        description="A6 refinement experiment: centered SLSQP, scaled SLSQP, recovery or two branches.")
     admission_strategy: Literal["c1a", "c1b"] | None = Field(
         default=None, exclude_if=lambda v: v is None,
         description="Curvature ranking with zero (c1a) or safeguarded quadratic (c1b) initialization.")
@@ -419,6 +422,13 @@ class RunConfig(ConfigModel):
             raise ValueError("Specify search.g4_budget exactly for G4 searches.")
         if g4:
             budget = self.search.g4_budget
+            if budget.refinement_strategy:
+                if (self.search.paired_optimizer != "g4h20" or budget.expansion_strategy != "decoupled"
+                        or budget.admission_strategy):
+                    raise ValueError("Refinement experiments require H20 with decoupled Adam and no admission override.")
+                if budget.refinement_strategy == "r3" and (
+                        budget.cycles < 3 or budget.cycle_evaluations < 4 or budget.cycle_evaluations % 2):
+                    raise ValueError("R3 needs at least three cycles and an even cycle budget of at least four.")
             if budget.admission_strategy and self.search.paired_optimizer != "g4h20":
                 raise ValueError("Curvature admission requires g4h20.")
             if budget.admission_strategy == "c1b" and budget.expansion_strategy == "directional":

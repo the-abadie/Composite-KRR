@@ -19,6 +19,9 @@ summarizes these events. A partial journal can end before refitting or scoring.
 | `g4_admission`, `g4_expansion_step` | Admission probes are additional objective calls. Adam expansion probes use the local allowance. An accepted fraction refers to that expansion event only. |
 | `g4_gradient`, `g4_local_end` | Gradient work and a local solver stopping reason. Other starts or cycles may follow. |
 | `g4_slsqp_end` | One SLSQP invocation, including budget exits. Cycle zero denotes initial refinement. |
+| `g4_scaling` | R1b records the number of Adam gradient samples and the diagonal coordinate scales at handoff. |
+| `g4_recovery` | R2 records the trigger, projected residual, probe count, accepted fraction and best local MAE. A null fraction means no restart. |
+| `g4_beam_start`, `g4_beam_branch`, `g4_beam_end` | R3 records the leader and challenger, each branch's starting CV MAE and the winner. The same cycle number can contain two screens. `g4_beam_duplicate` skips a repeated start and `g4_beam_fallback` records identical initial mixtures. |
 | `g4_cycle_end`, `g4_end` | The cycle gain is a fractional reduction in best exact CV MAE. Only `converged` certifies the configured local checks. `cycle_limit` and `duplicate_stall` are separate stops. |
 
 In [G4's counters](../g4.py), `objective_evaluations` adds recorded trials,

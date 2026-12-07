@@ -501,6 +501,24 @@ SLSQP. All methods share the same local cap. The journal records attempted
 and accepted fractions in `g4_expansion_step` or `g4_directional`, along with
 the usual per-trial CV scores, elapsed time and evaluation counts.
 
+**Refinement experiments.** For H20 with `"expansion_strategy": "decoupled"`
+and no admission override, set `search.g4_budget.refinement_strategy` to one
+of the following values. Omit the field for the unchanged A6 control.
+
+| Value | Change from A6 |
+|---|---|
+| `r1a` | Subtract the mean weight derivative before returning the SLSQP Jacobian. This preserves derivatives in every feasible direction. |
+| `r1b` | Apply R1a and solve in coordinates `x = start + D*z`. Each diagonal scale is the inverse square root of the RMS gradient measured during that Adam warm-up, with RMS clipped to [0.01, 1e6]. Transform the bounds, simplex constraint and derivatives consistently. |
+| `r2` | After an early SLSQP exit, check the best local CV point. Above the projected-gradient tolerance, backtrack along a projected gradient step for up to 12 trials, shrinking by 0.2. Restart SLSQP on improvement in both smooth loss and exact CV MAE. Allow at most two recoveries within the same local cap. |
+| `r3` | Keep the initial CV winner and the distinct refined start minimizing MAE divided by one plus the total variation distance between their descriptor weight vectors. Split each of the first two cycle budgets equally between the branches, then continue only the global CV winner. Identical mixtures fall back to A6. |
+
+R1a and R1b apply to initial and expansion refinements. Diagnostics always
+use the original coordinates. R3 needs at least three cycles and an even
+per-cycle cap of at least four. It retains one distance bank and rebuilds
+missing alternate metrics when switching branches. The two extra screens
+count toward objective and gradient totals outside the local evaluation
+caps. All four variants select a single model by exact inner CV MAE.
+
 **Curvature-aware admission.** For H20, set `search.g4_budget.admission_strategy`
 to `"c1a"` or `"c1b"` alongside `"expansion_strategy": "calibrated"` for the
 A2 comparison. Omitting the admission option preserves slope ranking.

@@ -127,6 +127,9 @@ class Local:
         self.evals = self.grads = 0
         self.method = 'slsqp'
         self.strategy = None
+        self.refinement = getattr(search, "refinement", None)
+        self.adam_squares = np.zeros_like(point)
+        self.adam_samples = 0
 
     def value(self, x):
         x = project(x, self.bounds)
@@ -154,6 +157,11 @@ class Local:
         if self.grad is None:
             self.grad = deferred_gradient(self.cache, self.last, self.vectors,
                                           profile=self.search.profile)/self.scale
+            if self.refinement == "r1b" and self.method == "adam":
+                centered = self.grad.copy()
+                centered[len(self.bounds):] -= centered[len(self.bounds):].mean()
+                self.adam_squares += centered**2
+                self.adam_samples += 1
             self.grads += 1
             self.search.gradients += 1
             self.search.event('g4_gradient', trial=self.search.stage.n_trials, method=self.method,
@@ -163,7 +171,22 @@ class Local:
     def slsqp(self, point):
         k = len(self.bounds)
         jac = np.r_[np.zeros(k), np.ones(len(point)-k)]
-        constraint = dict(type="eq", fun=lambda z: z[k:].sum()-1., jac=lambda z: jac)
+        # R1b solves in z coordinates with x = point + D*z. The identity
+        # Hessian in z gives an initial inverse metric D^2 in physical units.
+        scaled = self.refinement == "r1b" and self.adam_samples > 0
+        bounds = [*self.bounds, *([(0., 1.)]*(len(point)-k))]
+        if scaled:
+            rms = np.sqrt(self.adam_squares / self.adam_samples)
+            diagonal = 1. / np.sqrt(np.clip(rms, .01, 1e6))
+            bounds = (np.asarray(bounds) - point[:, None]) / diagonal[:, None]
+            jac = jac * diagonal
+            self.search.event('g4_scaling', cycle=self.cycle, branch=self.branch,
+                              samples=self.adam_samples, diagonal=diagonal)
+
+        def physical(z):
+            return point + diagonal*z if scaled else z
+
+        constraint = dict(type="eq", fun=lambda z: physical(z)[k:].sum()-1., jac=lambda z: jac)
         start = project(point, self.bounds)
         evals, grads = self.evals, self.grads
         start_mae = start_pg = last_pg = last_jac_x = None
@@ -171,7 +194,7 @@ class Local:
 
         def objective(x):
             nonlocal start_mae, moved
-            loss = self.value(x)
+            loss = self.value(physical(x))
             if np.array_equal(self.last, start):
                 if start_mae is None:
                     start_mae = self.mae
@@ -181,22 +204,24 @@ class Local:
 
         def gradient(x):
             nonlocal start_pg, last_pg, last_jac_x
-            g = self.jac(x)
+            g = self.jac(physical(x))
             last_jac_x = self.last.copy()
             # A rejected trial has a penalty gradient, not a CV derivative.
             last_pg = residual(self.last, g, self.bounds) if np.isfinite(self.mae) else None
             if np.array_equal(self.last, start):
                 start_pg = last_pg
-            return g
+            if self.refinement in ("r1a", "r1b"):
+                g[k:] -= g[k:].mean()
+            return diagonal*g if scaled else g
 
         result = None
         try:
-            result = minimize(objective, point, jac=gradient, method="SLSQP",
-                              bounds=[*self.bounds, *([(0., 1.)]*(len(point)-k))],
+            result = minimize(objective, np.zeros_like(point) if scaled else point,
+                              jac=gradient, method="SLSQP", bounds=bounds,
                               constraints=constraint, options={"ftol": 1e-9, "maxiter": self.limit})
         except Limit:
             pass
-        end = project(result.x, self.bounds) if result is not None else None
+        end = project(physical(result.x), self.bounds) if result is not None else None
         end_pg = last_pg if end is not None and np.array_equal(end, last_jac_x) else None
         success = result is not None and bool(result.success)
         reason = str(result.message) if result is not None else "evaluation_limit"
@@ -212,6 +237,38 @@ class Local:
             success_no_step=success and not moved)
         if result is None:
             raise Limit
+        return reason
+
+    def recover(self, reason):
+        """R2 checks the best exact-CV point, even if SciPy returned a worse iterate."""
+        for attempt in (1, 2):
+            if self.evals >= self.limit or not np.isfinite(self.best_mae):
+                break
+            self.method = "recovery"
+            start, before = self.best_x.copy(), self.best_mae
+            grad = self.jac(start)
+            initial = self.loss
+            direction = project(start-grad, self.bounds)-start
+            pg = float(np.max(np.abs(direction)))
+            accepted = None
+            probes = 0
+            if pg > PG_TOL:
+                for i in range(12):
+                    if self.evals >= self.limit:
+                        break
+                    fraction = .2**i
+                    loss = self.value(start + fraction*direction)
+                    probes += 1
+                    if self.mae < before and loss < initial:
+                        accepted = fraction
+                        break
+            self.search.event("g4_recovery", branch=self.branch, cycle=self.cycle, attempt=attempt,
+                              reason=reason, projected_inf=pg, probes=probes, fraction=accepted,
+                              initial_mae=before, best_mae=self.best_mae)
+            self.method = "slsqp"
+            if accepted is None or self.evals >= self.limit:
+                break
+            reason = self.slsqp(self.last.copy())
         return reason
 
     def lbfgsb(self, point):
@@ -418,6 +475,8 @@ class Local:
                     point = self.best_x
                     self.method = 'slsqp'
                 reason = self.slsqp(point)
+                if self.refinement == "r2":
+                    reason = self.recover(reason)
         except Limit:
             reason = 'evaluation_limit'
         self.search.event('g4_local_end', branch=self.branch, cycle=self.cycle,
@@ -430,6 +489,8 @@ class Search:
         self.source_blocks = source_blocks or tuple(range(base.n_components))
         self.alpha_bounds, self.legal, self.prefix = alpha_bounds, legal, prefix
         self.journal, self.clock = journal, clock
+        self.refinement = getattr(clock.limits, "refinement_strategy", None)
+        self.branches = {}
         self.profile = getattr(clock, 'profile', None)
         self.last_progress = 0.0
         self.smoothing = [1e-4*_fold_scale(f) for f in base.folds]
@@ -497,12 +558,72 @@ class Search:
         history['params'].append(full)
         history['mean_test_score'].append(score)
         history['std_test_score'].append(float(errors.std()))
+        if self.refinement == 'r3' and cycle <= 2:
+            if branch not in self.branches or score > self.branches[branch][0]:
+                self.branches[branch] = (score, full)
         if score > self.best.best_score_:
             self.best.best_score_, self.best.best_params_, self.best.best_split_scores_ = score, full, -errors
             self.lead = int(branch)
         if counts['elapsed_seconds'] - self.last_progress >= 60:
             self.progress("%s, cycle %d", method, cycle)
         return -score, loss
+
+
+def competing_start(search, selected):
+    """Prefer low CV error and different descriptor weights among refined starts."""
+    def weights(branch):
+        p = search.branches[branch][1]
+        return np.asarray(p[search.prefix+"kernel_weights"])
+
+    leader = weights(search.lead)
+    candidates = []
+    for branch in selected:
+        if branch == search.lead:
+            continue
+        distance = .5 * np.abs(weights(branch)-leader).sum()
+        mae = -search.branches[branch][0]
+        candidates.append((mae/(1.+distance), branch, float(distance)))
+    if not candidates:
+        return None
+    distinct = [c for c in candidates if c[2] > 1e-12]
+    if not distinct:
+        return None
+    _, challenger, distance = min(distinct)
+    search.event("g4_beam_start", leader=search.lead, challenger=challenger,
+                 distance=distance, candidates=candidates)
+    return challenger
+
+
+def early_expansions(search, challenger, screen, budget):
+    """Advance two independent incumbents. Only the global CV winner continues."""
+    branches = (search.lead, challenger)
+    seen = set()
+    gains = []
+    from composite_krr.cv_memory import mark
+    for cycle in (1, 2):
+        before = -search.best.best_score_
+        for branch in branches:
+            score, incumbent = search.branches[branch]
+            search.event("g4_beam_branch", cycle=cycle, branch=branch, initial_mae=-score)
+            mix, blocks, point, diag = screen(incumbent, cycle)
+            key = (branch, tuple(blocks), tuple(mix.kernel_types), tuple(point))
+            if key not in seen:
+                seen.add(key)
+                mark(f"refinement_{cycle}_branch_{branch}")
+                local = Local(search, mix, blocks, point, branch, cycle, budget.cycle_evaluations//2)
+                local.scale = max(-score, 1e-15)
+                local.run(point, strategy=budget.expansion_strategy, screen=diag)
+                del local
+            else:
+                search.event("g4_beam_duplicate", cycle=cycle, branch=branch)
+            del mix
+        gain = (before+search.best.best_score_)/max(before, 1e-15)
+        gains.append(gain)
+        search.event("g4_cycle_end", cycle=cycle, gain=gain, best_mae=-search.best.best_score_,
+                     leader=search.lead, branches=branches)
+    search.event("g4_beam_end", winner=search.lead,
+                 scores=[(b, -search.branches[b][0]) for b in branches])
+    return gains
 
 
 def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *, build_alternate=None, source_blocks=None):
@@ -542,32 +663,45 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
 
     search.progress('initial refinement')
     extras, gains = {}, []
+
+    def screen(screened, cycle):
+        mark(f"screen_{cycle}")
+        diag = {}
+        profile = getattr(clock, 'profile', None)
+        with profile.phase('screen_inclusive') if profile else nullcontext():
+            mix, blocks, x = expand(cache, extras, screened, prefix, legal,
+                                    build_alternate, lambda: False, journal, cycle, search.smoothing,
+                                    diagnostics=diag, profile=profile, strategy=strategy, source_blocks=source_blocks,
+                                    restore=getattr(budget, "refinement_strategy", None) == "r3",
+                                    admission=getattr(budget, "admission_strategy", None)
+                                    if cycle <= budget.cycles else None,
+                                    channels=getattr(clock, "wasserstein_channels", {}))
+        if diag.get('admission_probes'):
+            search.probes += diag['admission_probes']
+        search.screens += 1
+        search.gradients += 1
+        return mix, blocks, x, diag
+
+    if getattr(budget, "refinement_strategy", None) == "r3":
+        challenger = competing_start(search, selected)
+        if challenger is not None:
+            gains = early_expansions(search, challenger, screen, budget)
+        else:
+            search.event("g4_beam_fallback", reason="identical_mixtures")
+
     reason = 'cycle_limit'
     screened = None
     restarted = False
     seen = {}
     detect_duplicates = budget.alternative_restart or clock.arm in ('g4rescue', 'g4h20')
-    for cycle in range(1, budget.cycles+2):
+    for cycle in range(len(gains)+1, budget.cycles+2):
         before = -search.best.best_score_
         scale = max(before, 1e-15)
         # Search.trial replaces the incumbent dict only on strict CV improvement.
         reuse = detect_duplicates and screened is search.best.best_params_
         if not reuse:
-            mark(f"screen_{cycle}")
             screened = search.best.best_params_
-            diag = {}
-            profile = getattr(clock, 'profile', None)
-            with profile.phase('screen_inclusive') if profile else nullcontext():
-                mix, blocks, x = expand(cache, extras, screened, prefix, legal,
-                                        build_alternate, lambda: False, journal, cycle, search.smoothing,
-                                        diagnostics=diag, profile=profile, strategy=strategy, source_blocks=source_blocks,
-                                        admission=getattr(budget, "admission_strategy", None)
-                                        if cycle <= budget.cycles else None,
-                                        channels=getattr(clock, "wasserstein_channels", {}))
-            if diag.get('admission_probes'):
-                search.probes += diag['admission_probes']
-            search.screens += 1
-            search.gradients += 1
+            mix, blocks, x, diag = screen(screened, cycle)
             bounds = search.bounds(diag['blocks'])
             if diag.get("n_powers"):
                 bounds = np.vstack((bounds, [[1., 2.]] * diag["n_powers"]))
