@@ -904,6 +904,21 @@ For packed G4, two additional CV memory experiments are available.
   conditioning and search trajectories. Use float64 execution for the solve
   and final refit.
 
+For compact H20 with float64 computation, append one of these strings to
+M2's `memory_options` list to isolate each precision experiment.
+
+| Option | Study | Behavior |
+|---|---|---|
+| `fp64_prior` | M2a | Save each training-distance median before casting, including alternate metric probes. |
+| `fp64_retry` | M2b | On a Cholesky failure, rebuild all folds from original features one at a time and retry that candidate once in float64. A successful retry supplies its own gradient. |
+| `fp64_finish` | M2c | After compact search stops, release its cache, rebuild the surviving geometries and run one additional float64 SLSQP pass capped by `cycle_evaluations`, including incumbent rescoring. |
+
+M2b retains the original candidate budget. Its additional attempts appear in
+`fp64_retries` and successful recoveries in `g4_fp64_recovered`. M2c selects
+only from the final `_FP64` stage. Its journal retains the compact trajectory
+and records the transition and polishing cost in `g4_fp64_start` and
+`g4_fp64_end`. The full-precision mixture may require more VRAM than M2.
+
 `reporting.memory_profile` records
 CUDA allocated and reserved peaks in `run_metrics.json` under `runtime.cv_memory`,
 including the cache, bandwidth, Sobol, local refinement, screening, refit and

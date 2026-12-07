@@ -143,7 +143,9 @@ def _stream_alternate(base, build, i, families, bounds, vectors, baseline, multi
         fold, = source.folds
         train, = fold.train_distances
         valid, = fold.validation_train_distances
-        medians.append(_positive_finite_median(train, device=train.device))
+        saved = getattr(fold, "prior_medians", ())
+        medians.append(saved[0] if saved and saved[0] is not None
+                       else _positive_finite_median(train, device=train.device))
         staged.append(replace(fold, train_distances=[train.to(device="cpu", dtype=train.dtype)],
                               validation_train_distances=[valid.cpu()]))
         del source, fold, train, valid
@@ -241,7 +243,7 @@ def _joint_start(x, n, masses, incumbent, probe):
 
 def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, epsilons, *,
            diagnostics=None, profile=None, strategy=None, channels=None, admission=None, source_blocks=None,
-           restore=False, screening=None, centers=None):
+           restore=False, screening=None, centers=None, score_incumbent=None):
     """Prune zeroes, rank inactive families with one shared adjoint per fold and admit up to four."""
     from g1 import evaluate
     original = params[prefix+"kernel_weights"]
@@ -290,7 +292,10 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
     rebalance()
     vectors = []
     x = point(live)
-    errors, smooth_loss, gradient = evaluate(current(live), x, epsilons=epsilons, adjoints=vectors, profile=profile)
+    if score_incumbent is None:
+        errors, smooth_loss, gradient = evaluate(current(live), x, epsilons=epsilons, adjoints=vectors, profile=profile)
+    else:
+        errors, smooth_loss, gradient = score_incumbent(current(live), [r[0] for r in live], x, vectors)
     if diagnostics is not None:
         diagnostics.update(point=x, gradient=gradient, blocks=[r[0] for r in live],
                            n_powers=len(x)-2*len(live)-1)

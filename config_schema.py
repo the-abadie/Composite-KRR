@@ -306,7 +306,8 @@ class SearchConfig(ConfigModel):
 class DistanceCacheConfig(ConfigModel):
     resident_cache_gib: float | None = Field(default=None, gt=0, allow_inf_nan=False,
         exclude_if=lambda v: v is None, description="Soft GPU distance budget in GiB. Offload validation geometries by reuse at G4 screening boundaries.")
-    memory_options: list[Literal["active_set", "stream_validation", "tiled", "float32_storage"]] | None = Field(
+    memory_options: list[Literal["active_set", "stream_validation", "tiled", "float32_storage",
+                                 "fp64_prior", "fp64_retry", "fp64_finish"]] | None = Field(
         default=None, exclude_if=lambda v: v is None,
         description="Omitted or null selects active_set for packed G4. An explicit list replaces the default. Use [] to disable all strategies.")
     enabled: bool = True
@@ -429,6 +430,11 @@ class RunConfig(ConfigModel):
         if options and (not g4 or self.execution.distance_cache.storage != "device_packed"
                         or len(set(options)) != len(options)):
             raise ValueError("Use distinct memory_options with G4 and device_packed storage.")
+        precision = set(options or ()) & {"fp64_prior", "fp64_retry", "fp64_finish"}
+        if precision and ("float32_storage" not in options or self.execution.dtype != "float64"
+                          or self.execution.distance_cache.dtype == "float32"
+                          or self.search.paired_optimizer != "g4h20"):
+            raise ValueError("Compact precision options require float32_storage and float64 H20 computation.")
         if self.reporting.memory_profile and not g4:
             raise ValueError("reporting.memory_profile requires a G4 optimizer.")
         if self.reporting.search_profile and not g4:

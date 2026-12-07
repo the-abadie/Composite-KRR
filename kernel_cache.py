@@ -60,6 +60,7 @@ class FoldDistanceCache:
     baseline_validation: NDArray | None = None
     storage: str = "device"
     task_kernel: NDArray | None = None
+    prior_medians: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,7 @@ class _ComponentFoldDistanceCache:
     component_index: int
     train_distance: object
     validation_train_distance: object
+    prior_median: float | None = None
 
 
 @dataclass(frozen=True)
@@ -503,6 +505,7 @@ def build_component_fold_distance_cache(
     )
     X_train = preprocessor.fit_transform(X_block[train_idx])
     X_validation = preprocessor.transform(X_block[validation_idx])
+    prior_median = None
     mapping = FeatureMap(metric_of(spec.kernel_type)).fit(X_train)
     if mapping.metric not in ("l1", "l2"):
         X_train = mapping.transform(X_block[train_idx], X_train)
@@ -526,6 +529,9 @@ def build_component_fold_distance_cache(
         if storage == "device_packed" and not direct:
             from composite_krr.packed_distances import pack_distances
             train_distance = pack_distances(train_distance)
+        if enabled("fp64_prior"):
+            from composite_krr.bandwidth import _positive_finite_median
+            prior_median = _positive_finite_median(train_distance)
         if enabled("float32_storage"):
             from composite_krr.torch_runtime import require_torch
             train_distance = train_distance.to(device=train_distance.device, dtype=require_torch().float32)
@@ -569,7 +575,7 @@ def build_component_fold_distance_cache(
         fold_index=fold_index,
         component_index=component_index,
         train_distance=train_distance,
-        validation_train_distance=validation_train_distance,
+        validation_train_distance=validation_train_distance, prior_median=prior_median,
     )
 
 
@@ -607,6 +613,7 @@ def assemble_fold_distance_caches(
                 train_indices=metadata.train_indices,
                 validation_indices=metadata.validation_indices,
                 train_distances=train_distances,
+                prior_medians=tuple(result_by_key[fold_index, k].prior_median for k in range(n_components)),
                 validation_train_distances=validation_train_distances,
                 y_train_transformed=metadata.y_train_transformed,
                 y_validation=metadata.y_validation,

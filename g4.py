@@ -5,7 +5,8 @@ from dataclasses import replace
 from time import perf_counter
 from types import SimpleNamespace
 
-from metric_search import at_point, powers
+from metric_search import at_point, powers, metric_of
+from composite_krr.cv_memory import enabled, using
 import numpy as np
 from scipy.optimize import minimize
 from scipy.stats import qmc
@@ -120,6 +121,28 @@ class Limit(Exception):
     pass
 
 
+class TrialVectors(list):
+    """A retry contracts the exact gradient before releasing its temporary distances."""
+    exact_gradient = None
+
+
+def rebuild_distances(template, blocks, families, build, *, fold_index=None):
+    """Recompute unique geometries from source features, retaining the original target transforms."""
+    sources = {}
+    keys = []
+    for block, family in zip(blocks, families, strict=True):
+        key = block, metric_of(family)
+        if key not in sources:
+            sources[key] = build(block, family, fold_index=fold_index)
+        keys.append(key)
+    folds = template.folds if fold_index is None else [template.folds[fold_index]]
+    return replace(template, kernel_types=list(families), names=[sources[k].names[0] for k in keys],
+                   folds=[replace(fold,
+                       train_distances=[sources[k].folds[j].train_distances[0] for k in keys],
+                       validation_train_distances=[sources[k].folds[j].validation_train_distances[0] for k in keys])
+                          for j, fold in enumerate(folds)])
+
+
 class Local:
     """One local search. Keep only the latest fold vectors, never dense factors."""
     def __init__(self, search, cache, blocks, point, branch, cycle, limit):
@@ -153,7 +176,7 @@ class Local:
         if self.last is None or not np.array_equal(x, self.last):
             if self.evals >= self.limit:
                 raise Limit
-            self.vectors = []
+            self.vectors = TrialVectors()
             mae, loss = self.search.trial(self.cache, self.blocks, x, self.branch, self.cycle,
                                           self.method, self.vectors)
             self.last, self.loss, self.grad = x, loss/self.scale, None
@@ -172,8 +195,10 @@ class Local:
     def jac(self, x):
         self.value(x)
         if self.grad is None:
-            self.grad = deferred_gradient(self.cache, self.last, self.vectors,
-                                          profile=self.search.profile)/self.scale
+            gradient = self.vectors.exact_gradient
+            if gradient is None:
+                gradient = deferred_gradient(self.cache, self.last, self.vectors, profile=self.search.profile)
+            self.grad = gradient / self.scale
             if self.refinement == "r1b" and self.method == "adam":
                 centered = self.grad.copy()
                 centered[len(self.bounds):] -= centered[len(self.bounds):].mean()
@@ -181,7 +206,7 @@ class Local:
                 self.adam_samples += 1
             self.grads += 1
             self.search.gradients += 1
-            self.search.event('g4_gradient', trial=self.search.stage.n_trials, method=self.method,
+            self.search.event('g4_gradient', trial=self.search.journal.n_trials, method=self.method,
                               projected_inf=residual(self.last, self.grad, self.bounds))
         return self.grad.copy()
 
@@ -522,7 +547,7 @@ class Search:
         self.profile = getattr(clock, 'profile', None)
         self.last_progress = 0.0
         self.smoothing = [1e-4*_fold_scale(f) for f in base.folds]
-        self.gradients = self.screens = self.rejected = self.probes = 0
+        self.gradients = self.screens = self.rejected = self.probes = self.retries = 0
         self.slsqp_stats = dict(calls=0, successes=0, success_no_step=0,
                                 success_high_residual=0, success_no_step_high_residual=0,
                                 success_unknown_residual=0)
@@ -539,8 +564,8 @@ class Search:
 
     def counts(self):
         return dict(elapsed_seconds=perf_counter()-self.clock.started,
-                    objective_evaluations=self.stage.n_trials+self.screens+self.rejected+self.probes,
-                    admission_probes=self.probes,
+                    objective_evaluations=self.journal.n_trials+self.screens+self.rejected+self.probes,
+                    admission_probes=self.probes, fp64_retries=self.retries,
                     gradient_evaluations=self.gradients, screens=self.screens)
 
     def event(self, event, **kwargs):
@@ -558,7 +583,38 @@ class Search:
     def progress(self, label, *args):
         self.last_progress = perf_counter() - self.clock.started
         logger.info("%.0fs | %d trials | best CV MAE %.6g | " + label,
-                    self.last_progress, self.stage.n_trials, -self.best.best_score_, *args)
+                    self.last_progress, self.journal.n_trials, -self.best.best_score_, *args)
+
+    def score(self, cache, blocks, x, vectors, *, deferred=False, method="screen"):
+        try:
+            return evaluate(cache, x, gradient=vectors is not None, epsilons=self.smoothing,
+                            adjoints=vectors, defer_gradient=deferred, profile=self.profile)
+        except FoldCholeskyError as exc:
+            if not enabled("fp64_retry"):
+                raise
+            failed_fold = exc.fold
+        # Release the exception traceback and discard partial compact adjoints first.
+        if vectors is not None:
+            vectors.clear()
+        self.retries += 1
+        self.event("g4_fp64_retry", method=method, fold=failed_fold, retry=self.retries,
+                   blocks=[self.source_blocks[i] for i in blocks], point=x, families=cache.kernel_types)
+        results = []
+        with using([]):
+            for i in range(len(cache.folds)):
+                exact = rebuild_distances(cache, blocks, cache.kernel_types, self.build, fold_index=i)
+                try:
+                    results.append(evaluate(exact, x, gradient=vectors is not None,
+                                            epsilons=[self.smoothing[i]], adjoints=vectors, profile=self.profile))
+                except FoldCholeskyError as exc:
+                    raise FoldCholeskyError(i, str(exc)) from exc
+                del exact
+        errors, losses, gradients = zip(*results)
+        gradient = np.mean(gradients, axis=0)
+        if deferred:
+            vectors.exact_gradient = gradient
+        self.event("g4_fp64_recovered", method=method, fold=failed_fold, retry=self.retries, mae=float(np.mean(errors)))
+        return np.concatenate(errors), float(np.mean(losses)), gradient
 
     def trial(self, cache, blocks, x, branch, cycle, method, vectors=None):
         cache = at_point(cache, x)
@@ -567,8 +623,7 @@ class Search:
                       kernel_weights=x[-n:].tolist(), kernel_types=list(cache.kernel_types),
                       kernel_blocks=[self.source_blocks[i] for i in blocks])
         try:
-            errors, loss, _ = evaluate(cache, x, gradient=vectors is not None, epsilons=self.smoothing,
-                                       adjoints=vectors, defer_gradient=vectors is not None, profile=self.profile)
+            errors, loss, _ = self.score(cache, blocks, x, vectors, deferred=vectors is not None, method=method)
         except FoldCholeskyError as exc:
             self.rejected += 1
             if vectors is not None:
@@ -595,6 +650,29 @@ class Search:
         if counts['elapsed_seconds'] - self.last_progress >= 60:
             self.progress("%s, cycle %d", method, cycle)
         return -score, loss
+
+
+def finish_exact(search, cache, blocks, point, cycle, limit, reason):
+    """Select only among exact scores, including the rescored compact incumbent."""
+    search.event("g4_fp64_start", compact_mae=-search.best.best_score_, stop_reason=reason, limit=limit)
+    search.stage.finish(stop_reason=reason)
+    journal = search.journal
+    journal.best_score = journal.best_params = journal.best_trial = None
+    search.best.stage_name += "_FP64"
+    search.stage = journal.stage(search.best.stage_name, requested_trials=limit, bounds=search.stage.bounds)
+    search.best.cv_results_ = dict(params=[], mean_test_score=[], std_test_score=[])
+    local = Local(search, cache, blocks, point, search.lead, cycle, limit)
+    search.best.best_score_ = -np.inf
+    local.value(point)
+    if not np.isfinite(local.mae):
+        raise FloatingPointError("Compact incumbent failed full-precision validation.")
+    initial = local.mae
+    try:
+        result = local.slsqp(point)
+    except Limit:
+        result = "evaluation_limit"
+    search.event("g4_fp64_end", initial_mae=initial, best_mae=-search.best.best_score_,
+                 evaluations=local.evals, reason=result)
 
 
 def competing_start(search, selected):
@@ -658,6 +736,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
              build_alternate=None, source_blocks=None, gamma_centers=None):
     source_blocks = source_blocks or tuple(range(cache.n_components))
     search = Search(cache, alpha_bounds, prior, legal, prefix, journal, clock, source_blocks)
+    search.build = build_alternate
     budget = clock.limits
     n = cache.n_components
     blocks = list(range(n))
@@ -684,6 +763,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
                                      inverse.training_sd)
             folds.append(replace(fold, target_transformer=readout))
         cache = replace(cache, folds=folds)
+        del folds, fold
     from composite_krr.cv_memory import balance_validation, mark
     balance_validation((cache, i) for i in blocks)
     logger.info("%s | 96 Sobol candidates | %d starts | up to %d cycles",
@@ -712,6 +792,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
                                     build_alternate, lambda: False, journal, cycle, search.smoothing,
                                     diagnostics=diag, profile=profile, strategy=strategy, source_blocks=source_blocks,
                                     centers=gamma_centers,
+                                    score_incumbent=search.score if enabled("fp64_retry") else None,
                                     screening=getattr(budget, "screening_strategy", None),
                                     restore=getattr(budget, "refinement_strategy", None) == "r3",
                                     admission=getattr(budget, "admission_strategy", None)
@@ -797,6 +878,22 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         search.event('g4_cycle_end', cycle=cycle, gain=gains[-1], best_mae=-search.best.best_score_)
         search.progress('cycle %d/%d | +%.3f%% | %d terms',
                         cycle, budget.cycles, 100*gains[-1], len(blocks))
+    if enabled("fp64_finish"):
+        # The terminal stage needs only the live mixture and fold target metadata.
+        from g3 import prune_mixture
+        params = prune_mixture(search.best.best_params_, prefix)
+        blocks = [source_blocks.index(i) for i in params[prefix+"kernel_blocks"]]
+        families = params[prefix+"kernel_types"]
+        point = np.r_[np.log(params[prefix+"alpha"]), np.log(params[prefix+"gammas"]),
+                      powers(families), params[prefix+"kernel_weights"]]
+        template = replace(cache, folds=[replace(f, train_distances=[], validation_train_distances=[])
+                                         for f in cache.folds])
+        mix = cache = None
+        extras.clear()
+        mark("fp64_finish")
+        with using([]):
+            exact = rebuild_distances(template, blocks, families, build_alternate)
+            finish_exact(search, exact, blocks, point, len(gains), budget.cycle_evaluations, reason)
     search.event('g4_end', reason=reason, gains=gains)
     search.progress('stop %s (%d rejected)', reason, search.rejected)
     search.stage.finish(stop_reason=reason)

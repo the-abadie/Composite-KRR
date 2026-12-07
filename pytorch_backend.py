@@ -46,6 +46,7 @@ class TorchFoldDistanceCache:
     target_transformer: object | None
     baseline_validation: Any = None
     task_kernel: NDArray | None = None
+    prior_medians: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -125,7 +126,7 @@ def _fold_distance_cache_to_pytorch(
     distance_device = "cpu" if fold.storage == "host" else device
     stored_dtype = torch.float32 if enabled("float32_storage") else dtype
     return TorchFoldDistanceCache(
-        fold_id=fold.fold_id,
+        fold_id=fold.fold_id, prior_medians=fold.prior_medians,
         train_distances=[
             distance.to(device=distance_device, dtype=stored_dtype) if isinstance(distance, PackedDistances)
             else as_torch_tensor(

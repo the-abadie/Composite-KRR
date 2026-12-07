@@ -129,7 +129,9 @@ class MemoryTests(unittest.TestCase):
             x = np.random.default_rng(7).normal(size=(45, 4))
             for key, a in (("x", x), ("z", x[:, :2]**2), ("y", np.sin(x[:, 0]) + .5*x[:, 1])):
                 np.save(root/f"{key}.npy", a)
-            for opts in [[], *([k] for k in OPTIONS), OPTIONS, ["active_set", "float32_storage"]]:
+            compact = ["active_set", "float32_storage"]
+            for opts in [[], *([k] for k in OPTIONS), OPTIONS, compact,
+                         compact + ["fp64_prior"], compact + ["fp64_retry"], compact + ["fp64_finish"]]:
                 out = root/("run_"+"_".join(opts))/'g4h20'/'seed_1'
                 cfg = KRRConfig.from_mapping(dict(seed=12,
                     descriptors=[dict(id=k, path=str(root/f'{k}.npy'), kernel=f)
@@ -142,7 +144,39 @@ class MemoryTests(unittest.TestCase):
                                    distance_cache=dict(n_jobs=1, storage='device_packed', memory_options=opts)),
                     reporting=dict(memory_profile=True, search_profile=True),
                     output=dict(directory=str(out)), verbosity=0))
-                run(cfg)
+                if "fp64_retry" in opts:
+                    from unittest.mock import patch
+                    import torch
+                    chol = torch.linalg.cholesky
+                    calls = 0
+
+                    def fail_middle_fold(matrix):
+                        nonlocal calls
+                        calls += 1
+                        # First Sobol point, then first local gradient after 96 Sobol points.
+                        if calls in (2, 96*3+2+2):
+                            raise torch.linalg.LinAlgError("forced compact failure")
+                        return chol(matrix)
+
+                    with patch("torch.linalg.cholesky", side_effect=fail_middle_fold):
+                        run(cfg)
+                else:
+                    run(cfg)
+                events = [json.loads(line) for line in (out/"search_history.jsonl").read_text().splitlines()]
+                trials = [e for e in events if e["event"] == "trial"]
+                if not opts:
+                    starts = [e["params"] for e in trials[:96]]
+                if "fp64_prior" in opts:
+                    self.assertEqual(starts, [e["params"] for e in trials[:96]])
+                if "fp64_retry" in opts:
+                    self.assertEqual([e["fold"] for e in events if e["event"] == "g4_fp64_recovered"], [1, 1])
+                    self.assertFalse(any(e["event"] == "g4_rejected" for e in events))
+                if "fp64_finish" in opts:
+                    summary = json.loads((out/"search_summary.json").read_text())
+                    final = [e for e in trials if e["stage"].endswith("_FP64")]
+                    self.assertTrue(1 <= len(final) <= 10)
+                    self.assertEqual(summary["selected"]["score"], max(e["mean_score"] for e in final))
+                    self.assertEqual(summary["best_trial"], max(final, key=lambda e: e["mean_score"])["trial"])
                 r = json.loads((out/'run_metrics.json').read_text())
                 self.assertEqual(r["runtime"]["cv_memory"]["options"], sorted(opts))
                 y = np.load(out/'y_predictions.npy')
