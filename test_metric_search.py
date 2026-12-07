@@ -153,8 +153,8 @@ class MetricTorchTests(unittest.TestCase):
             np.testing.assert_array_equal(np.load(out/'y_predictions.npy'), np.load(control/'y_predictions.npy'))
 
     def test_end_to_end(self):
-        for mode in ("m1", "m2", "m3", "m4a", "m4c", "s1", "b2", "b3"):
-            experiment = mode in ("s1", "b2", "b3")
+        for mode in ("m1", "m2", "m3", "m4a", "m4c", "s1", "s2", "s2b2", "b2", "b3"):
+            experiment = mode in ("s1", "s2", "s2b2", "b2", "b3")
             strategy = "m4a" if experiment else mode
             options = dict(screening_strategy=mode, expansion_strategy="decoupled") if experiment else {}
             with self.subTest(strategy=mode), TemporaryDirectory() as directory:
@@ -193,10 +193,15 @@ class MetricTorchTests(unittest.TestCase):
                     run(cfg)
                 events = [json.loads(line) for line in (out/'search_history.jsonl').read_text().splitlines()]
                 screens = [e for e in events if e['event']=='g3_screen']
-                self.assertTrue(screens and all(e['extra_metrics'] <= (5 if mode == "s1" else 3)
+                limit = {"s1": 5, "s2": 8, "s2b2": 8}.get(mode, 3)
+                self.assertTrue(screens and all(e["extra_metrics"] <= limit
                                                 for e in screens))
                 if experiment:
                     self.assertTrue(all(e['screening_strategy']==mode for e in screens))
+                    self.assertTrue(all(e["metric_limit"] == limit for e in screens))
+                    if mode in ("s2", "s2b2"):
+                        keys = [(i, f) for _, i, f, _ in screens[0]["directions"]]
+                        self.assertEqual(len(set(keys)) < len(keys), mode == "s2b2")
                     probes = [g for _, i, f, g in screens[0]['directions']
                               if i==0 and f=='mahalanobis:matern32']
                     self.assertEqual(len(probes), 3 if mode=="b3" else 1)

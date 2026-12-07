@@ -250,7 +250,8 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
                     params[prefix+"gammas"], params[prefix+"kernel_weights"], strict=True))
     pruned = len(original) - len(live)
     active = {(i, f) for i, f, _, _ in live}
-    metric_limit = 5 if screening == "s1" else MAX_EXTRA_METRICS
+    metric_limit = {"s1": 5, "s2": 8, "s2b2": 8}.get(screening, MAX_EXTRA_METRICS)
+    repeat_scales = screening in ("b2", "b3", "s2b2")
     multiscale = screening == "b3"
     needed = {(i, metric_of(f)) for i, f in active if other_metric(base, i, f)}
     for i in list(extras):
@@ -298,7 +299,7 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
                 decode(f)[1] == "power" and any(
                     b == i and decode(a)[:2] == (metric, "power") for b, a in active))]
             peers = [(w, g, f) for b, f, g, w in live if b == i and metric_of(f) == metric]
-            repeats = _repeat_candidates(peers, legal[i]) if screening in ("b2", "b3") else []
+            repeats = _repeat_candidates(peers, legal[i]) if repeat_scales else []
             if not families and not repeats:
                 continue
             alternate = metric != metric_of(base.kernel_types[i])
@@ -332,7 +333,7 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
             break
         key = i, metric_of(family)
         profile_key = (i, *decode(family)[:2])
-        if screening in ("b2", "b3") and profile_key in admitted_profiles:
+        if repeat_scales and profile_key in admitted_profiles:
             continue
         if other_metric(base, i, family) and key not in extras:
             if len(extras) >= metric_limit or expired():
