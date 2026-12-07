@@ -17,6 +17,19 @@ ROOT = Path(__file__).resolve().parent
 
 
 class KRRConfigTests(unittest.TestCase):
+    def test_kite_10_release_template(self):
+        from krr_cli import main
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run.json"
+            self.assertEqual(main(["template", "--preset", "kite-1.0", "--output", str(path)]), 0)
+            self.assertEqual(path.read_bytes(), (ROOT / "presets/kite-1.0.json").read_bytes())
+            cfg = KRRConfig.load(path)
+            cfg.validate(check_paths=False)
+            self.assertEqual(cfg.sha256(), "8ae1fb29130ae4f7fac0033299d76b46add3b68731bb069a72185ce7afbdfda3")
+            self.assertEqual(cfg.resolved().spec.target.path, str(path.parent / "target.npy"))
+            self.assertIsNone(cfg.with_overrides({"seed": 123}).spec.search.seed)
+            self.assertIsNone(KRRConfig.from_mapping(template()).spec.search.paired_optimizer)
+
     def sample(self):
         return {"schema_version": 1, "seed": 12,
                 "descriptors": [{"id": "a", "path": "a.npy", "kernel": "rbf"},

@@ -13,6 +13,9 @@ def main(argv=None):
     for name in ("schema", "template"):
         command = commands.add_parser(name)
         command.add_argument("--output", type=Path)
+        if name == "template":
+            command.add_argument("--preset", choices=["kite-1.0"],
+                                 help="Start from the frozen KITE 1.0 standard configuration.")
     for name in ("validate", "run", "resolve", "migrate"):
         command = commands.add_parser(name)
         command.add_argument("config", type=Path)
@@ -25,7 +28,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command in {"schema", "template"}:
-            value = json_schema() if args.command == "schema" else template()
+            if args.command == "schema":
+                value = json_schema()
+            elif args.preset:
+                path = Path(__file__).resolve().parent / "presets" / f"{args.preset}.json"
+                value = KRRConfig.load(path).spec.model_dump(mode="json")
+            else:
+                value = template()
             text = json.dumps(value, indent=2, allow_nan=False) + "\n"
             if args.output:
                 write_immutable(args.output, text)

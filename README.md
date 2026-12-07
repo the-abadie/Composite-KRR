@@ -26,6 +26,10 @@ and serialized models.
 
 ## Search controls and evidence
 
+**[KITE 1.0 standard](presets/kite-1.0.json)** is the frozen optimizer for
+new KITE comparisons. Use the [release instructions](#kite-10-release)
+to generate a run and identify its memory mode.
+
 The default structured search uses random stages 200/200/50 and four 50-trial
 recentered Bayesian rounds (650 evaluations total), with 0.6-decade local
 alpha/gamma radius, weight-logit radius 3, multivariate TPE and eligible same-run
@@ -1130,6 +1134,43 @@ the same `O(Nm)` cache instead of refitting through sklearn. It avoids
 materializing the exact `N x N` training kernel.
 
 ## JSON configuration and CLI
+
+### KITE 1.0 release
+
+Use Git tag `kite-1.0` and the [versioned JSON template](presets/kite-1.0.json).
+Generate a copy beside your inputs and edit the copy for your dataset.
+
+```bash
+.venv/bin/python krr_cli.py template --preset kite-1.0 --output run.json
+.venv/bin/python krr_cli.py validate run.json --no-check-paths
+```
+
+The example uses two placeholder blocks, a standard target and an 80/20
+split with three inner folds. Replace these with the study's descriptors,
+target transform, readout and split. For predefined splits the validation
+file supplies the folds. The optimizer inherits the run seed. Give each run
+a unique output ending in `g4h20/seed_<seed>`. Match the GPU and worker
+settings to the allocation. Run `validate` without `--no-check-paths` once
+the inputs are present. The unqualified template retains Staged Bayes.
+
+The reference search uses exact KRR, original-unit CV MAE, 96 scrambled
+Sobol candidates, three starts with up to 160 evaluations each and up to
+four expansion cycles of 200 evaluations each. H20 uses projected Adam
+followed by SLSQP. M4a, decoupled expansion (A6), wider screening (S2)
+and trial pruning below 1e-12 (E4) are enabled. The mixture cap is 16.
+After at least two cycles, stop if the latest relative gain is below 0.25%
+or both latest gains are below 0.50%. The terminal diagnostic screen is off.
+The random and Bayesian fields in the shared schema are inactive for H20.
+
+Record the memory mode with the optimizer version. Standard uses packed
+float64 distances and `["active_set"]`. Offload adds a positive
+`execution.distance_cache.resident_cache_gib` budget. Compact uses
+`["active_set", "float32_storage"]` and can change the search trajectory.
+M2a, M2b and M2c remain experimental and are disabled in the preset.
+Keep the resolved run JSON and source revision with each result. The tag
+versions the optimizer separately from the package and JSON schema.
+
+### General configuration
 
 Run a saved configuration directly:
 
