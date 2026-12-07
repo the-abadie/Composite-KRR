@@ -672,6 +672,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
             mix, blocks, x = expand(cache, extras, screened, prefix, legal,
                                     build_alternate, lambda: False, journal, cycle, search.smoothing,
                                     diagnostics=diag, profile=profile, strategy=strategy, source_blocks=source_blocks,
+                                    screening=getattr(budget, "screening_strategy", None),
                                     restore=getattr(budget, "refinement_strategy", None) == "r3",
                                     admission=getattr(budget, "admission_strategy", None)
                                     if cycle <= budget.cycles else None,

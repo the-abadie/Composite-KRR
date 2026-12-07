@@ -224,6 +224,9 @@ class FamilySchedule(ConfigModel):
 
 
 class G4Budget(ConfigModel):
+    screening_strategy: Literal["s1", "b2", "b3"] | None = Field(
+        default=None, exclude_if=lambda v: v is None,
+        description="A6 screening experiment: five extra metrics, repeated scales, or multiscale screening.")
     refinement_strategy: Literal["r1a", "r1b", "r2", "r3"] | None = Field(
         default=None, exclude_if=lambda v: v is None,
         description="A6 refinement experiment: centered SLSQP, scaled SLSQP, recovery or two branches.")
@@ -422,6 +425,11 @@ class RunConfig(ConfigModel):
             raise ValueError("Specify search.g4_budget exactly for G4 searches.")
         if g4:
             budget = self.search.g4_budget
+            if budget.screening_strategy and (
+                    self.search.paired_optimizer != "g4h20" or budget.metric_strategy != "m4a"
+                    or budget.expansion_strategy != "decoupled" or budget.admission_strategy
+                    or budget.refinement_strategy):
+                raise ValueError("S1/B2/B3 require M4a H20 with decoupled Adam and default admission and refinement.")
             if budget.refinement_strategy:
                 if (self.search.paired_optimizer != "g4h20" or budget.expansion_strategy != "decoupled"
                         or budget.admission_strategy):

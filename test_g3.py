@@ -20,6 +20,48 @@ from search_random import staged_random_search_cv
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
 class G3Tests(unittest.TestCase):
+    def test_screening_scale_selection_and_shared_distances(self):
+        from g3 import expand, _repeat_candidates
+        from pytorch_backend import TorchDistanceCache
+        base = TorchDistanceCache([], ["x"], ["rbf"], [], [], [], "cpu", None)
+        params = dict(alpha=.01, kernel_blocks=[0], kernel_types=["power:1.5"],
+                      gammas=[1.], kernel_weights=[1.])
+        # Both proposed scales improve, but only the better one should enter.
+        for mode in ("b2", "b3"):
+            events = []
+            with patch("g1.evaluate", return_value=(None, 1., np.zeros(4))), \
+                 patch("g3._gamma_centers_from_distance_cache", return_value=[1.]), \
+                 patch("g3._groups", return_value=[("l2", ["power:2.0", "matern32"])]), \
+                 patch("g3.slopes", side_effect=lambda s,i,c,v,b: [-g for f,g in c]):
+                mix, blocks, point = expand(base, {}, params, "", [[.01, 100.]], None,
+                    lambda: False, events, 1, None, strategy="m4a", screening=mode)
+            self.assertEqual(blocks, [0,0,0])
+            self.assertEqual(mix.kernel_types.count("power:1.5"), 2)
+            self.assertEqual(len(events[0]["directions"]), 3 if mode == "b2" else 5)
+            added = dict(zip(mix.kernel_types[1:], events[0]["added_gammas"]))
+            self.assertEqual(added, {"power:1.5":10., "matern32":1. if mode == "b2" else 10.})
+            np.testing.assert_allclose(np.exp(point[1:4]), [1., *events[0]["added_gammas"]])
+            np.testing.assert_allclose(point[-3:], [1., 0., 0.])
+        self.assertEqual(_repeat_candidates([(1., 1., "power:1.4"), (.2, 4., "power:1.8")], (.1,10.)), [])
+        self.assertEqual(_repeat_candidates([(1., 1., "laplacian")], (1.,2.)), [("laplacian",2.)])
+
+    def test_s1_extra_metric_limit(self):
+        from g3 import expand
+        from pytorch_backend import TorchDistanceCache
+        base = TorchDistanceCache([], list("abcdef"), ["rbf"]*6, [], [], [], "cpu", None)
+        params = dict(alpha=.01, kernel_blocks=[0,1,2], kernel_types=["laplacian"]*3,
+                      gammas=[1.]*3, kernel_weights=[1/3]*3)
+        for mode, limit in ((None,3), ("s1",5)):
+            extras = {(i,"l1"):base for i in range(3)}
+            with patch("g1.evaluate", return_value=(None, 1., np.zeros(7))), \
+                 patch("g3._gamma_centers_from_distance_cache", return_value=[1.]*6), \
+                 patch("g3._groups", return_value=[("l1", ["laplacian"])]), \
+                 patch("g3._stream_alternate", return_value=(1., [-1.])):
+                _, blocks, _ = expand(base, extras, params, "", [[.01,100.]]*6, lambda *a:base,
+                    lambda: False, [], 1, None, strategy="m4a", screening=mode)
+            self.assertEqual(len(extras), limit)
+            self.assertEqual(len(blocks), limit)
+
     def test_screen_frees_slot_and_allows_same_family_back(self):
         from g3 import expand
         from pytorch_backend import TorchDistanceCache
@@ -124,6 +166,12 @@ class G3Tests(unittest.TestCase):
             actual, values = _stream_alternate(cache, build, 0, families, bounds, vectors, .1)
             self.assertEqual(seen, [0, 1, 2])
             self.assertEqual(actual, gamma)
+            np.testing.assert_array_equal(values, expected)
+            seen.clear()
+            _, values = _stream_alternate(cache, build, 0, families, bounds, vectors, .1, True)
+            from g3 import _candidates
+            expected = slopes(cache, 0, _candidates(families, gamma, bounds, True), vectors, .1)
+            self.assertEqual(seen, [0, 1, 2])
             np.testing.assert_array_equal(values, expected)
 
     def test_in_place_euclidean_preserves_arithmetic_except_identical_pairs(self):
@@ -247,8 +295,8 @@ class G3Tests(unittest.TestCase):
             execution=dict(backend="pytorch", n_jobs=1, torch=dict(device="cpu"),
                            distance_cache=dict(n_jobs=1, storage="device_packed")),
             output=dict(directory="out"))).spec
-        params = dict(kernel_blocks=[1, 0, 1], kernel_types=["matern32", "laplacian", "rbf"],
-                      kernel_weights=[.3, .5, .2], gammas=[.1, .05, .4], alpha=.03)
+        params = dict(kernel_blocks=[1, 0, 1, 1], kernel_types=["matern32", "laplacian", "rbf", "matern32"],
+                      kernel_weights=[.2, .5, .2, .1], gammas=[.1, .05, .4, 1.], alpha=.03)
         est = case.estimator().set_params(regressor__kernel_products=[],
             **{"regressor__"+k:v for k,v in params.items()})
         est.fit(case.X[:20], case.y[:20])
@@ -257,7 +305,8 @@ class G3Tests(unittest.TestCase):
         scaled = [StandardScaler().fit(b[:20]).transform(b) for b in blocks]
         from kernels import pairwise_kernel
         k = .5 * laplacian_kernel(scaled[0], gamma=.05) + .2 * rbf_kernel(scaled[1], gamma=.4)
-        k += .3 * pairwise_kernel(scaled[1], metric="matern32", gamma=.1)
+        k += .2 * pairwise_kernel(scaled[1], metric="matern32", gamma=.1)
+        k += .1 * pairwise_kernel(scaled[1], metric="matern32", gamma=1.)
         y = case.y[:20]
         pred = y.mean() + k[20:, :20] @ np.linalg.solve(k[:20, :20]+.03*np.eye(20), y-y.mean())
         np.testing.assert_allclose(est.predict(case.X[20:]), pred, atol=1e-9)

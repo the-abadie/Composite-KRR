@@ -71,9 +71,35 @@ def slopes(source, index, candidates, vectors, baseline):
     return result
 
 
-def _candidates(families, gamma, bounds):
-    return [(f, float(np.clip(np.sqrt(gamma), *bounds)) if decode(f)[1] == "exponential"
-             else gamma) for f in families]
+def _scales(family, center, bounds, factors):
+    # Clipping can collapse several probes onto one legal endpoint.
+    return list(dict.fromkeys((family, float(np.clip(center * factor, *bounds))) for factor in factors))
+
+
+def _candidates(families, gamma, bounds, multiscale=False):
+    result = []
+    for f in families:
+        center = float(np.clip(np.sqrt(gamma), *bounds)) if decode(f)[1] == "exponential" else gamma
+        if multiscale:
+            result.extend(_scales(f, center, bounds, (1., .1, 10.)))
+        else:
+            result.append((f, center))
+    return result
+
+
+def _repeat_candidates(peers, bounds):
+    """Offer a second scale only for singleton profiles on this block and metric."""
+    profiles = {}
+    for _, gamma, family in peers:
+        profiles.setdefault(decode(family)[:2], []).append((family, gamma))
+    result = []
+    for terms in profiles.values():
+        if len(terms) == 1:
+            family, gamma = terms[0]
+            # Retain the fitted power exponent so only bandwidth changes at admission.
+            result.extend((f, g) for f, g in _scales(family, gamma, bounds, (.1, 10.))
+                          if not np.isclose(g, gamma, rtol=1e-12, atol=0.))
+    return result
 
 
 def _groups(strategy, base, i, channels):
@@ -105,7 +131,7 @@ def _groups(strategy, base, i, channels):
         yield metric, list(families_for(metric))
 
 
-def _stream_alternate(base, build, i, families, bounds, vectors, baseline):
+def _stream_alternate(base, build, i, families, bounds, vectors, baseline, multiscale=False):
     """Stage a single candidate in RAM until all fold medians determine gamma."""
     medians, staged = [], []
     for j in range(len(vectors)):
@@ -119,7 +145,7 @@ def _stream_alternate(base, build, i, families, bounds, vectors, baseline):
         del source, fold, train, valid
     gamma = _gamma_center_from_distance_medians(medians, bounds)
 
-    candidates = _candidates(families, gamma, bounds)
+    candidates = _candidates(families, gamma, bounds, multiscale)
     return gamma, slopes(replace(base, folds=staged), 0, candidates, vectors, baseline)
 
 
@@ -210,7 +236,8 @@ def _joint_start(x, n, masses, incumbent, probe):
 
 
 def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, epsilons, *,
-           diagnostics=None, profile=None, strategy=None, channels=None, admission=None, source_blocks=None, restore=False):
+           diagnostics=None, profile=None, strategy=None, channels=None, admission=None, source_blocks=None,
+           restore=False, screening=None):
     """Prune zeroes, rank inactive families with one shared adjoint per fold and admit up to four."""
     from g1 import evaluate
     original = params[prefix+"kernel_weights"]
@@ -223,6 +250,8 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
                     params[prefix+"gammas"], params[prefix+"kernel_weights"], strict=True))
     pruned = len(original) - len(live)
     active = {(i, f) for i, f, _, _ in live}
+    metric_limit = 5 if screening == "s1" else MAX_EXTRA_METRICS
+    multiscale = screening == "b3"
     needed = {(i, metric_of(f)) for i, f in active if other_metric(base, i, f)}
     for i in list(extras):
         if i not in needed:
@@ -268,15 +297,17 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
             families = [f for f in names if (i, f) not in active and not (
                 decode(f)[1] == "power" and any(
                     b == i and decode(a)[:2] == (metric, "power") for b, a in active))]
-            if not families:
+            peers = [(w, g, f) for b, f, g, w in live if b == i and metric_of(f) == metric]
+            repeats = _repeat_candidates(peers, legal[i]) if screening in ("b2", "b3") else []
+            if not families and not repeats:
                 continue
             alternate = metric != metric_of(base.kernel_types[i])
             if alternate and key not in extras:
-                gamma, values = _stream_alternate(base, build, i, families, legal[i], vectors, baseline)
-                candidates = _candidates(families, gamma, legal[i])
+                gamma, values = _stream_alternate(base, build, i, families, legal[i], vectors, baseline,
+                                                  multiscale)
+                candidates = _candidates(families, gamma, legal[i], multiscale)
             else:
                 source, index = (extras[key], 0) if alternate else (base, i)
-                peers = [(w, g, f) for b, f, g, w in live if b == i and metric_of(f) == metric]
                 gamma = centers[i]
                 if peers:
                     _, gamma, peer = max(peers)
@@ -285,7 +316,7 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
                         gamma = float(np.clip(gamma**(2 / decode(peer)[2]), *legal[i]))
                     elif decode(peer)[1] == "exponential":
                         gamma = float(np.clip(gamma**2, *legal[i]))
-                candidates = _candidates(families, gamma, legal[i])
+                candidates = _candidates(families, gamma, legal[i], multiscale) + repeats
                 values = slopes(source, index, candidates, vectors, baseline)
                 del source
             ranked.extend((float(s), i, f, float(g)) for (f, g), s in zip(candidates, values))
@@ -295,17 +326,22 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
             return _probe(current(terms), point(terms), epsilons, profile)
         order, records = _rerank(base, extras, live, ranked, build, smooth_loss, evaluate_terms)
     added, admitted_slopes, masses = [], [], []
+    admitted_profiles = set()
     for slope, i, family, gamma in order:
         if slope >= 0 or len(added) == 4 or len(live) == MAX_TERMS:
             break
         key = i, metric_of(family)
+        profile_key = (i, *decode(family)[:2])
+        if screening in ("b2", "b3") and profile_key in admitted_profiles:
+            continue
         if other_metric(base, i, family) and key not in extras:
-            if len(extras) >= MAX_EXTRA_METRICS or expired():
+            if len(extras) >= metric_limit or expired():
                 continue
             extras[key] = build(i, family)
         if enabled("active_set") and not other_metric(base, i, family):
             set_resident(base, i, True)
         live.append((i, family, gamma, 0.))
+        admitted_profiles.add(profile_key)
         added.append((i, family))
         admitted_slopes.append(slope)
         masses.append(records.get((slope, i, family, gamma), {}).get("mass", 0.))
@@ -331,8 +367,10 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
     if diagnostics is not None:
         diagnostics.update(smooth_loss=smooth_loss, admitted_slopes=admitted_slopes,
                            min_slope=min((s for s, *_ in ranked), default=None), added=len(added),
-                           capacity=len(active) >= MAX_TERMS)
+                           capacity=len(live) - len(added) >= MAX_TERMS)
     journal.append(dict(event="g3_screen", cycle=cycle, pruned=pruned, prune_threshold=PRUNE_WEIGHT,
                         pruned_mass=fsum(w for w in original if w < PRUNE_WEIGHT),
-                        directions=[public_candidate(c) for c in ranked], added=added, extra_metrics=len(extras)))
+                        directions=[public_candidate(c) for c in ranked], added=added, extra_metrics=len(extras),
+                        **(dict(screening_strategy=screening, metric_limit=metric_limit,
+                                added_gammas=[r[2] for r in live[len(live)-len(added):]]) if screening else {})))
     return mix, [i for i, _, _, _ in live], start

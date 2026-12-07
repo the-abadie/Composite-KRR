@@ -501,6 +501,26 @@ SLSQP. All methods share the same local cap. The journal records attempted
 and accepted fractions in `g4_expansion_step` or `g4_directional`, along with
 the usual per-trial CV scores, elapsed time and evaluation counts.
 
+**Screening experiments.** With H20, M4a, decoupled Adam and default admission
+and refinement, set `search.g4_budget.screening_strategy` to one of the values
+below. Omit it to keep A6. All three retain the 16-term limit and up to four
+admissions per expansion.
+
+| Value | Screening change from A6 |
+|---|---|
+| `s1` | Allow five additional block/distance pairs instead of three. |
+| `b2` | Allow a second term on the same block, metric and radial family. Probe 0.1 and 10 times the live gamma, keeping the current power exponent for the probe. Inactive families keep A6's single initial gamma. |
+| `b3` | Apply B2 and also screen each inactive family at 0.1, 1 and 10 times its usual initial gamma. |
+
+B2 and B3 share the existing distance matrices and fold adjoints. Gamma
+probes are clipped to the legal range and deduplicated. At most one new
+scale per block/metric/family enters in a round, using the most negative
+slope. Both scales can subsequently move independently, including their
+power exponents. A pruned term frees its slot. The `g3_screen` journal
+records all screened directions, the metric limit and the initial gammas
+in admission order. The additional probes require kernel contractions
+without additional factorizations during screening.
+
 **Refinement experiments.** For H20 with `"expansion_strategy": "decoupled"`
 and no admission override, set `search.g4_budget.refinement_strategy` to one
 of the following values. Omit the field for the unchanged A6 control.

@@ -153,8 +153,11 @@ class MetricTorchTests(unittest.TestCase):
             np.testing.assert_array_equal(np.load(out/'y_predictions.npy'), np.load(control/'y_predictions.npy'))
 
     def test_end_to_end(self):
-        for strategy in ("m1", "m2", "m3", "m4a", "m4c"):
-            with self.subTest(strategy=strategy), TemporaryDirectory() as directory:
+        for mode in ("m1", "m2", "m3", "m4a", "m4c", "s1", "b2", "b3"):
+            experiment = mode in ("s1", "b2", "b3")
+            strategy = "m4a" if experiment else mode
+            options = dict(screening_strategy=mode, expansion_strategy="decoupled") if experiment else {}
+            with self.subTest(strategy=mode), TemporaryDirectory() as directory:
                 root = Path(directory)
                 x = np.random.default_rng(7).lognormal(size=(45, 4))
                 np.save(root/'x.npy', x)
@@ -167,13 +170,13 @@ class MetricTorchTests(unittest.TestCase):
                     target=dict(path=str(root/'y.npy'), normalization='standard'),
                     split=dict(mode='random', n_train=36, n_folds=3),
                     search=dict(paired_optimizer='g4h20', g4_budget=dict(starts=2, initial_evaluations=12,
-                        cycles=2, cycle_evaluations=16, metric_strategy=strategy,
+                        cycles=2, cycle_evaluations=16, metric_strategy=strategy, **options,
                         wasserstein_channels={'x':2} if strategy in ('m3','m4c') else {})),
                     execution=dict(backend='pytorch', n_jobs=1, torch=dict(device='cpu'),
                                    distance_cache=dict(n_jobs=1, storage='device_packed')),
                     reporting=dict(kernel_alignment=dict(enabled=True, include_target=True)),
                     output=dict(directory=str(out)), verbosity=0))
-                if strategy == 'm4a':
+                if mode == 'm4a':
                     from unittest.mock import patch
                     import torch
                     chol = torch.linalg.cholesky
@@ -190,7 +193,13 @@ class MetricTorchTests(unittest.TestCase):
                     run(cfg)
                 events = [json.loads(line) for line in (out/'search_history.jsonl').read_text().splitlines()]
                 screens = [e for e in events if e['event']=='g3_screen']
-                self.assertTrue(screens and all(e['extra_metrics']<=3 for e in screens))
+                self.assertTrue(screens and all(e['extra_metrics'] <= (5 if mode == "s1" else 3)
+                                                for e in screens))
+                if experiment:
+                    self.assertTrue(all(e['screening_strategy']==mode for e in screens))
+                    probes = [g for _, i, f, g in screens[0]['directions']
+                              if i==0 and f=='mahalanobis:matern32']
+                    self.assertEqual(len(probes), 3 if mode=="b3" else 1)
                 names = {r[2] for r in screens[0]['directions']}
                 if strategy in ('m4a', 'm4c'):
                     self.assertIn('mahalanobis:power:2.0', names)
@@ -198,7 +207,7 @@ class MetricTorchTests(unittest.TestCase):
                     self.assertNotIn('l1:matern32', names)
                     for family in ('cosine:rbf','w1_2:rbf'):
                         self.assertEqual(family in names, strategy=='m4c')
-                    if strategy == 'm4a':
+                    if mode == 'm4a':
                         rejected = [e for e in events if e['event']=='g4_rejected']
                         self.assertEqual([e['method'] for e in rejected], ['sobol','adam'])
                         self.assertEqual(rejected[0]['fold'], 1)
