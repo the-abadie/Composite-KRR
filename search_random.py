@@ -650,6 +650,8 @@ def staged_random_search_cv(
         n_terms = kernel_term_count(regressor, n_components)
         using_nystrom = is_nystrom_regressor(regressor)
         from composite_krr.cv_memory import mark
+        mixture = search_clock is not None and (
+            search_clock.arm == "g3" or search_clock.arm.startswith("g4"))
         mark("cache")
         if use_distance_cache:
             time_cache_start: float = stage_clock()
@@ -675,6 +677,7 @@ def staged_random_search_cv(
                     X,
                     y,
                     cv,
+                    exclude_constant_blocks=mixture,
                     n_components=n_components,
                     block_size=distance_block_size,
                     dtype=distance_dtype,
@@ -723,10 +726,23 @@ def staged_random_search_cv(
         mark("bandwidth")
         time_gamma_start = stage_clock()
         component_gamma_bounds = _as_component_bounds(gamma_bounds, n_components)
+        source_blocks = tuple(range(n_components))
+        if mixture and distance_cache is not None:
+            source_blocks = distance_cache.source_blocks
+            component_gamma_bounds = [component_gamma_bounds[i] for i in source_blocks]
+            excluded = [i for i in range(n_components) if i not in source_blocks]
+            names = resolve_sequence("names", regressor.names, n_components, "desc")
+            selection = dict(active_blocks=list(source_blocks), excluded_blocks=excluded,
+                             excluded_ids=[names[i] for i in excluded])
+            if excluded:
+                logger.info("Excluded constant training blocks %s", selection["excluded_ids"])
+            if journal is not None:
+                journal.settings["kernel_block_selection"] = selection
+                journal.append(dict(event="kernel_block_selection", **selection))
         gamma_prior_bounds = estimate_gamma_bounds(
             estimator,
             X,
-            n_components=n_components,
+            n_components=len(source_blocks),
             legal_gamma_bounds=component_gamma_bounds,
             decades=gamma_prior_decades,
             distance_cache=scoring_distance_cache if distance_cache_storage == "host" else distance_cache,
@@ -756,8 +772,9 @@ def staged_random_search_cv(
             # Keep the incumbent and one alternate block. Winning distances replace
             # their predecessors before preparing the next block, including on CUDA.
             def build_alternate(index, family, *, fold_index=None):
+                source_index = source_blocks[index]
                 alternate = build_distance_cache(
-                    blocks[:, index:index + 1], y,
+                    blocks[:, source_index:source_index + 1], y,
                     frozen_cv if fold_index is None else check_cv([splits[fold_index]]),
                     names=[metadata["names"][index]], kernel_types=[family],
                     normalizations=[metadata["normalizations"][index]],
@@ -785,7 +802,7 @@ def staged_random_search_cv(
                 distance_cache = scoring_distance_cache = None
                 stage = optimize(pending_cache.pop(), alpha_bounds, gamma_prior_bounds,
                                  component_gamma_bounds, random_state, prefix, journal, search_clock,
-                                 build_alternate=build_alternate)
+                                 build_alternate=build_alternate, source_blocks=source_blocks)
                 search_clock.finish(journal)
                 mark("refit")
                 timings = [(time_cache_start, time_cache_end, cache_timing_label),
@@ -1548,6 +1565,7 @@ def _maybe_build_distance_cache(
     y,
     cv,
     *,
+    exclude_constant_blocks=False,
     n_components: int,
     block_size: int,
     dtype: np.dtype | type | str,
@@ -1589,6 +1607,7 @@ def _maybe_build_distance_cache(
             names=names,
             linear_baseline=getattr(regressor, "linear_baseline", None),
             target_readout=getattr(estimator, "readout", None),
+            exclude_constant_blocks=exclude_constant_blocks,
             kernel_products=getattr(regressor, "kernel_products", None),
             kernel_types=kernel_types,
             normalizations=normalizations,

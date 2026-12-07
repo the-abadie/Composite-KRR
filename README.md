@@ -413,6 +413,16 @@ repeated) and `regressor__kernel_types` from the winning parameters to
 and weights follow this term order. Supply input descriptors in their
 original configuration order.
 
+G3 and G4 automatically exclude a descriptor block when every row in the
+outer training/CV split is exactly equal in the cache dtype, before any
+normalization. They never inspect the held-out rows for this decision.
+Even a single varying feature keeps the entire block eligible. An entirely
+constant input raises an error. Excluded blocks consume no CV distance
+cache, Sobol dimensions or mixture slots and cannot re-enter during screening.
+The original descriptor layout remains available to target readouts and
+saved models. This changes the search space and can change predictions,
+since a constant kernel can act as an intercept.
+
 ### G4 convergence searches
 
 Use an output ending in `g4s/seed_1` for

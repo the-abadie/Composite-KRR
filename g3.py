@@ -210,12 +210,16 @@ def _joint_start(x, n, masses, incumbent, probe):
 
 
 def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, epsilons, *,
-           diagnostics=None, profile=None, strategy=None, channels=None, admission=None):
+           diagnostics=None, profile=None, strategy=None, channels=None, admission=None, source_blocks=None):
     """Prune zeroes, rank inactive families with one shared adjoint per fold and admit up to four."""
     from g1 import evaluate
     original = params[prefix+"kernel_weights"]
     params = prune_mixture(params, prefix)
-    live = list(zip(params[prefix+"kernel_blocks"], params[prefix+"kernel_types"],
+    # Public parameters and journal entries always refer to the original descriptor order.
+    source_blocks = source_blocks or tuple(range(base.n_components))
+    indices = [source_blocks.index(i) for i in params[prefix+"kernel_blocks"]]
+    channels = {j: channels[i] for j, i in enumerate(source_blocks) if channels and i in channels}
+    live = list(zip(indices, params[prefix+"kernel_types"],
                     params[prefix+"gammas"], params[prefix+"kernel_weights"], strict=True))
     pruned = len(original) - len(live)
     active = {(i, f) for i, f, _, _ in live}
@@ -250,7 +254,7 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
     for i in range(base.n_components):
         if expired() or len(live) >= MAX_TERMS:
             break
-        for metric, names in _groups(strategy, base, i, channels or {}):
+        for metric, names in _groups(strategy, base, i, channels):
             key = i, metric
             families = [f for f in names if (i, f) not in active and not (
                 decode(f)[1] == "power" and any(
@@ -297,6 +301,12 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
         admitted_slopes.append(slope)
         masses.append(records.get((slope, i, family, gamma), {}).get("mass", 0.))
     mix, start = current(live), point(live)
+
+    def public_candidate(candidate):
+        slope, i, family, gamma = candidate
+        return slope, source_blocks[i], family, gamma
+
+    added = [(source_blocks[i], family) for i, family in added]
     if admission:
         incumbent = float(errors.mean())
         fraction, attempts = 0., []
@@ -306,7 +316,8 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
         if diagnostics is not None:
             diagnostics["admission_probes"] = len(records) + len(attempts)
         journal.append(dict(event="g4_admission", cycle=cycle, strategy=admission,
-            incumbent_mae=incumbent, smooth_loss=smooth_loss, probes=list(records.values()),
+            incumbent_mae=incumbent, smooth_loss=smooth_loss,
+            probes=[dict(r, candidate=public_candidate(c)) for c, r in records.items()],
             added=added, joint=attempts, fraction=fraction, initial_weights=start[-len(live):]))
     if diagnostics is not None:
         diagnostics.update(smooth_loss=smooth_loss, admitted_slopes=admitted_slopes,
@@ -314,5 +325,5 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
                            capacity=len(active) >= MAX_TERMS)
     journal.append(dict(event="g3_screen", cycle=cycle, pruned=pruned, prune_threshold=PRUNE_WEIGHT,
                         pruned_mass=fsum(w for w in original if w < PRUNE_WEIGHT),
-                        directions=ranked, added=added, extra_metrics=len(extras)))
+                        directions=[public_candidate(c) for c in ranked], added=added, extra_metrics=len(extras)))
     return mix, [i for i, _, _, _ in live], start

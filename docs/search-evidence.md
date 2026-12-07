@@ -13,6 +13,7 @@ summarizes these events. A partial journal can end before refitting or scoring.
 
 | Evidence | Interpretation |
 |---|---|
+| `kernel_block_selection` | G3 and G4 record active and excluded zero-based descriptor indices and excluded IDs before estimating bandwidths. The same fields appear under `settings.kernel_block_selection` in the summary. |
 | `trial`, `g4_rejected` | A scored trial has parameters and fold scores. A rejected factorization consumes evaluation budget without a scored trial. |
 | `g3_screen`, `g4_check` | A fresh screen reports additions and pruning. A check can reuse a screen when the incumbent is unchanged. |
 | `g4_admission`, `g4_expansion_step` | Admission probes are additional objective calls. Adam expansion probes use the local allowance. An accepted fraction refers to that expansion event only. |
@@ -24,6 +25,10 @@ In [G4's counters](../g4.py), `objective_evaluations` adds recorded trials,
 fresh screens, rejected evaluations and admission probes. Gradient calls have
 their own counter. Read the last complete event on the relevant timer.
 A job's elapsed time also includes startup, distance caching, refit and reporting.
+
+The bandwidth priors and initial search bounds follow `active_blocks` order.
+Trial and selected `kernel_blocks`, screen directions, admission probes and
+restart block indices always reference the original configuration.
 
 ### SLSQP termination
 

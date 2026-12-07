@@ -332,7 +332,7 @@ class _Deadline(Exception):
     pass
 
 
-def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *, build_alternate=None):
+def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *, build_alternate=None, source_blocks=None):
     n = cache.n_components
     deadline = clock.started + clock.budget
     lo, hi = np.log([alpha_bounds, *prior]).T
@@ -342,6 +342,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     weights[::4] = 1.
     points = np.column_stack((lo + (hi-lo)*sobol[:, :n+1], weights / weights.sum(1)[:, None]))
     delayed = clock.arm == "g25"
+    source_blocks = source_blocks or tuple(range(n))
     mixture = clock.arm == "g3"
     blocks = list(range(n))
     name = {"g3": "G3", "g2": "G2", "g25": "G2.5"}.get(clock.arm, "G1")
@@ -362,7 +363,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         if name != "G1":
             params["kernel_types"] = list(current.kernel_types)
         if mixture:
-            params["kernel_blocks"] = list(blocks)
+            params["kernel_blocks"] = [source_blocks[i] for i in blocks]
         score = -float(errors.mean())
         stage.trial(params, -errors, branch=int(branch), rung=rung, smooth_loss=loss,
                     **({"family_block": block} if block is not None else {}),
@@ -524,7 +525,8 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
             screen_limit = end - .15 * clock.budget
             cache = base
             cache, blocks, x = expand(base, extras, best.best_params_, prefix, legal,
-                build_alternate, lambda: perf_counter() >= screen_limit, journal, cycle, epsilons)
+                build_alternate, lambda: perf_counter() >= screen_limit, journal, cycle, epsilons,
+                source_blocks=source_blocks)
             n = len(blocks)
             bounds = [*np.log([alpha_bounds, *(legal[i] for i in blocks)]), *([(0., 1.)] * n)]
             jac = np.r_[np.zeros(n+1), np.ones(n)]

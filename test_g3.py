@@ -214,6 +214,27 @@ class G3Tests(unittest.TestCase):
         self.assertEqual(len(report["terms"]), len(mixed["kernel_blocks"]))
         self.assertEqual(len(set(report["labels"])), len(report["terms"]))
 
+    def test_single_survivor_keeps_original_index(self):
+        case = fixtures.SearchEvidenceTests()
+        case.setUp()
+        case.X[:, 0] = [case.X[0, 0]] * len(case.X)
+        est = case.estimator().set_params(regressor__kernel_products=[])
+        opts = case.options() | dict(cached_scoring_backend="pytorch", pytorch_device="cpu",
+                                     distance_cache_storage="device_packed", refit=True)
+        clock = SimpleNamespace(arm="g3", budget=1.5, started=0.,
+                                start=lambda cache: None, finish=lambda journal: None)
+        ticks = count()
+        with TemporaryDirectory() as out, patch("g1.perf_counter", side_effect=lambda: next(ticks)/1000):
+            fit = staged_random_search_cv(est, case.X, case.y, search_clock=clock,
+                                          search_output_dir=out, **opts)
+            events = list(map(json.loads, (Path(out)/"search_history.jsonl").read_text().splitlines()))
+        self.assertEqual(set(fit.best_params_["regressor__kernel_blocks"]), {1})
+        self.assertEqual({i for e in events if e["event"] == "g3_screen"
+                          for _, i, _, _ in e["directions"]}, {1})
+        oracle = clone(est).set_params(**fit.best_params_)
+        scores = cross_val_score(oracle, case.X, case.y, scoring=opts["scoring"], cv=case.cv)
+        self.assertAlmostEqual(fit.best_score_, scores.mean())
+
     def test_repeated_descriptor_saved_prediction(self):
         from run_config import KRRConfig
         from saved_model import SavedExactModel

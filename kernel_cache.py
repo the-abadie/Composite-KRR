@@ -97,6 +97,7 @@ class DistanceCache:
     linear_baseline: str | None = None
     task_coupling: float = 0.0
     target_readout: object = None
+    source_blocks: tuple[int, ...] | None = None
 
     @property
     def n_components(self) -> int:
@@ -165,6 +166,14 @@ class _PredictionOnlyRegressor(RegressorMixin, BaseEstimator):
         return self.y_pred
 
 
+def _constant_block(block):
+    """Exact equality in working precision, with bounded temporary space."""
+    return bool(len(block) and np.isfinite(block[0]).all() and all(
+        np.all(block[start:start + 256] == block[0])
+        for start in range(1, len(block), 256)
+    ))
+
+
 def build_distance_cache(
     X,
     y,
@@ -188,6 +197,7 @@ def build_distance_cache(
     kernel_products=None,
     linear_baseline=None,
     target_readout=None,
+    exclude_constant_blocks: bool = False,
 ) -> DistanceCache:
     kernel_products = resolve_kernel_products(kernel_products, len(names))
     dtype = np.dtype(dtype)
@@ -231,6 +241,19 @@ def build_distance_cache(
             "pca_whiten must have the same length."
         )
 
+    readout_names = names
+    source_blocks = None
+    if exclude_constant_blocks:
+        if kernel_products:
+            raise ValueError("Constant-block exclusion requires an additive kernel mixture")
+        source_blocks = tuple(i for i, block in enumerate(X_blocks) if not _constant_block(block))
+        if not source_blocks:
+            raise ValueError("All descriptor blocks are constant on the training split")
+        X_blocks, names, kernel_types, normalizations, pca_components, pca_whiten = (
+            [values[i] for i in source_blocks]
+            for values in (X_blocks, names, kernel_types, normalizations, pca_components, pca_whiten)
+        )
+
     specs = [distance_spec_for_kernel(kernel_type) for kernel_type in kernel_types]
     fold_indices = [
         (np.asarray(train_idx, dtype=int), np.asarray(validation_idx, dtype=int))
@@ -265,7 +288,7 @@ def build_distance_cache(
             baseline_block=baseline_block,
             target_readout=target_readout,
             readout_X=X,
-            readout_names=names,
+            readout_names=readout_names,
         )
         for fold_id, (train_idx, validation_idx) in enumerate(
             fold_indices,
@@ -396,6 +419,7 @@ def build_distance_cache(
         kernel_products=kernel_products,
         linear_baseline=linear_baseline,
         target_readout=target_readout,
+        source_blocks=source_blocks,
     )
     logger.debug(
         "Precomputed %s fold distance cache using %.2f MiB.",

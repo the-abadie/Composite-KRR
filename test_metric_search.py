@@ -15,6 +15,24 @@ from run_config import KRRConfig, run
 
 
 class MetricTests(unittest.TestCase):
+    def test_only_exact_constants_are_excluded_before_caching(self):
+        from kernel_cache import build_distance_cache
+        from sklearn.model_selection import KFold
+        x = np.empty((260, 2), dtype=object)
+        x[:] = 1.
+        settings = dict(names=['fixed', 'varying'], kernel_types=['rbf', 'rbf'],
+                        normalizations=['none', 'none'], n_jobs=1)
+        y = np.arange(len(x), dtype=float)
+        with self.assertRaisesRegex(ValueError, 'All descriptor blocks are constant'):
+            build_distance_cache(x, y, KFold(2), exclude_constant_blocks=True, **settings)
+        x[-1, 1] = np.nextafter(1., 2.)
+        cache = build_distance_cache(x, y, KFold(2), exclude_constant_blocks=True, **settings)
+        self.assertEqual(cache.source_blocks, (1,))
+        self.assertEqual(cache.names, ['varying'])
+        self.assertTrue(all(len(f.train_distances) == 1 for f in cache.folds))
+        full = build_distance_cache(x, y, KFold(2), **settings)
+        self.assertEqual(full.nbytes, 2 * cache.nbytes)
+
     def test_wasserstein(self):
         x = np.array([[0., 2., 0., 0., 0., 0.], [2., 1., 1., 0., 0., 3.], [0., 8., 0., 0., 0., 0.]])
         w = FeatureMap("w1_2").transform(x, None)
@@ -89,6 +107,50 @@ class MetricTorchTests(unittest.TestCase):
             from kernels import radial_torch
             t = ds[0].clone()
             np.testing.assert_allclose(radial_torch(t, .4, name, out=t), radial_numpy(ds[0].numpy(), .4, name))
+
+    def test_constant_blocks_match_manual_removal(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            x = np.random.default_rng(7).lognormal(size=(45, 4))
+            np.save(root/'x.npy', x)
+            np.save(root/'z.npy', x[:, :2]**2)
+            np.save(root/'y.npy', np.sin(x[:, 0]) + .5*x[:, 1])
+
+            def fit(label, names):
+                out = root/label/'g4h20'/'seed_1'
+                run(KRRConfig.from_mapping(dict(
+                    descriptors=[dict(id=k, path=str(root/f'{k}.npy'),
+                                      kernel='laplacian' if k == 'z' else 'rbf') for k in names],
+                    target=dict(path=str(root/'y.npy'), normalization='standard'),
+                    split=dict(mode='random', n_train=36, n_folds=3),
+                    search=dict(paired_optimizer='g4h20', g4_budget=dict(starts=2, initial_evaluations=12,
+                        cycles=2, cycle_evaluations=16, metric_strategy='m4c', wasserstein_channels={'x':2},
+                        expansion_strategy='decoupled', admission_strategy='c1b')),
+                    execution=dict(backend='pytorch', n_jobs=1, torch=dict(device='cpu'),
+                                   distance_cache=dict(n_jobs=1, storage='device_packed')),
+                    reporting=dict(kernel_alignment=dict(enabled=True, include_target=True)),
+                    output=dict(directory=str(out)), verbosity=0)))
+                return out, list(map(json.loads, (out/'search_history.jsonl').read_text().splitlines()))
+
+            control, history = fit('manual', 'xz')
+            constant = np.ones((45, 3))
+            np.save(root/'a.npy', constant)
+            constant[np.load(control/'test_idx.npy')] = 9
+            np.save(root/'b.npy', constant)
+            out, events = fit('automatic', 'axbz')
+            settings = json.loads((out/'search_summary.json').read_text())['settings']
+            self.assertEqual(settings['kernel_block_selection'],
+                             dict(active_blocks=[1, 3], excluded_blocks=[0, 2], excluded_ids=['a', 'b']))
+            trials = [e for e in events if e['event'] == 'trial']
+            self.assertEqual([e['mean_score'] for e in trials],
+                             [e['mean_score'] for e in history if e['event'] == 'trial'])
+            self.assertTrue(all(set(e['params']['kernel_blocks']) <= {1, 3} for e in trials))
+            screens = [e for e in events if e['event'] == 'g3_screen']
+            self.assertEqual({i for e in screens for _, i, f, _ in e['directions'] if f.startswith('w1_')}, {1})
+            admissions = [e for e in events if e['event'] == 'g4_admission']
+            self.assertTrue(admissions)
+            self.assertTrue(all(p['candidate'][1] in (1, 3) for e in admissions for p in e['probes']))
+            np.testing.assert_array_equal(np.load(out/'y_predictions.npy'), np.load(control/'y_predictions.npy'))
 
     def test_end_to_end(self):
         for strategy in ("m1", "m2", "m3", "m4a", "m4c"):

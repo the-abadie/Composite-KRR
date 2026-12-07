@@ -426,7 +426,8 @@ class Local:
 
 
 class Search:
-    def __init__(self, base, alpha_bounds, prior, legal, prefix, journal, clock):
+    def __init__(self, base, alpha_bounds, prior, legal, prefix, journal, clock, source_blocks=None):
+        self.source_blocks = source_blocks or tuple(range(base.n_components))
         self.alpha_bounds, self.legal, self.prefix = alpha_bounds, legal, prefix
         self.journal, self.clock = journal, clock
         self.profile = getattr(clock, 'profile', None)
@@ -475,7 +476,7 @@ class Search:
         n = len(blocks)
         params = dict(alpha=float(np.exp(x[0])), gammas=np.exp(x[1:n+1]).tolist(),
                       kernel_weights=x[-n:].tolist(), kernel_types=list(cache.kernel_types),
-                      kernel_blocks=list(blocks))
+                      kernel_blocks=[self.source_blocks[i] for i in blocks])
         try:
             errors, loss, _ = evaluate(cache, x, gradient=vectors is not None, epsilons=self.smoothing,
                                        adjoints=vectors, defer_gradient=vectors is not None, profile=self.profile)
@@ -504,8 +505,9 @@ class Search:
         return -score, loss
 
 
-def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *, build_alternate=None):
-    search = Search(cache, alpha_bounds, prior, legal, prefix, journal, clock)
+def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *, build_alternate=None, source_blocks=None):
+    source_blocks = source_blocks or tuple(range(cache.n_components))
+    search = Search(cache, alpha_bounds, prior, legal, prefix, journal, clock, source_blocks)
     budget = clock.limits
     n = cache.n_components
     blocks = list(range(n))
@@ -558,7 +560,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
             with profile.phase('screen_inclusive') if profile else nullcontext():
                 mix, blocks, x = expand(cache, extras, screened, prefix, legal,
                                         build_alternate, lambda: False, journal, cycle, search.smoothing,
-                                        diagnostics=diag, profile=profile, strategy=strategy,
+                                        diagnostics=diag, profile=profile, strategy=strategy, source_blocks=source_blocks,
                                         admission=getattr(budget, "admission_strategy", None)
                                         if cycle <= budget.cycles else None,
                                         channels=getattr(clock, "wasserstein_channels", {}))
@@ -600,7 +602,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
                         search.event('g4_duplicate_stop', cycle=cycle, original_cycle=seen[key])
                         break
                     search.event('g4_restart', cycle=cycle, original_cycle=seen[key],
-                                 seed=seed, blocks=blocks, families=mix.kernel_types,
+                                 seed=seed, blocks=[source_blocks[i] for i in blocks], families=mix.kernel_types,
                                  original=x, alternative=point)
             seen.setdefault((layout, tuple(point)), cycle)
         mark(f"refinement_{cycle}")
