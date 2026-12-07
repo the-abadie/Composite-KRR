@@ -1,5 +1,6 @@
 """Active-set family mixtures for exact KRR. Only fold vectors survive a screen solve."""
 from dataclasses import replace
+from math import fsum
 
 from metric_search import decode, families_for, metric_of, powers
 import numpy as np
@@ -12,6 +13,24 @@ from composite_krr.cv_memory import enabled, set_resident
 FAMILIES = ("rbf", "laplacian", "matern32", "matern52", "rational_quadratic")
 MAX_TERMS = 16
 MAX_EXTRA_METRICS = 3
+PRUNE_WEIGHT = 1e-12
+
+
+def prune_mixture(params, prefix):
+    """Compact a simplex incumbent without changing the original CV trial."""
+    keys = [prefix + name for name in ("kernel_blocks", "kernel_types", "gammas", "kernel_weights")]
+    entries = list(zip(*(params[k] for k in keys), strict=True))
+    live = [term for term in entries if term[-1] >= PRUNE_WEIGHT]
+    if not live or not all(np.isfinite(w) and w >= 0 for *_, w in entries):
+        raise ValueError("Expected a finite nonnegative mixture with at least one surviving term.")
+    if len(live) == len(entries):
+        return params
+    result = params.copy()
+    for key, values in zip(keys, zip(*live), strict=True):
+        result[key] = list(values)
+    mass = fsum(result[keys[-1]])
+    result[keys[-1]] = [w / mass for w in result[keys[-1]]]
+    return result
 
 
 def other_metric(base, block, family):
@@ -108,9 +127,11 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
            diagnostics=None, profile=None, strategy=None, channels=None):
     """Prune zeroes, rank inactive families with one shared adjoint per fold and admit up to four."""
     from g1 import evaluate
-    entries = list(zip(params[prefix+"kernel_blocks"], params[prefix+"kernel_types"],
-                       params[prefix+"gammas"], params[prefix+"kernel_weights"], strict=True))
-    live = [(i, f, gamma, w) for i, f, gamma, w in entries if w > 0.]
+    original = params[prefix+"kernel_weights"]
+    params = prune_mixture(params, prefix)
+    live = list(zip(params[prefix+"kernel_blocks"], params[prefix+"kernel_types"],
+                    params[prefix+"gammas"], params[prefix+"kernel_weights"], strict=True))
+    pruned = len(original) - len(live)
     active = {(i, f) for i, f, _, _ in live}
     needed = {(i, metric_of(f)) for i, f in active if other_metric(base, i, f)}
     for i in list(extras):
@@ -187,6 +208,7 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
         diagnostics.update(smooth_loss=smooth_loss, admitted_slopes=admitted_slopes,
                            min_slope=min((s for s, *_ in ranked), default=None), added=len(added),
                            capacity=len(active) >= MAX_TERMS)
-    journal.append(dict(event="g3_screen", cycle=cycle, pruned=len(entries)-len(active),
+    journal.append(dict(event="g3_screen", cycle=cycle, pruned=pruned, prune_threshold=PRUNE_WEIGHT,
+                        pruned_mass=fsum(w for w in original if w < PRUNE_WEIGHT),
                         directions=ranked, added=added, extra_metrics=len(extras)))
     return current(), [i for i, _, _, _ in live], point()

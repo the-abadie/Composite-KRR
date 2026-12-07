@@ -20,6 +20,79 @@ from search_random import staged_random_search_cv
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
 class G3Tests(unittest.TestCase):
+    def test_screen_frees_slot_and_allows_same_family_back(self):
+        from g3 import expand
+        from pytorch_backend import TorchDistanceCache
+        from composite_krr.cv_memory import using
+        base = TorchDistanceCache([], list("abcd"), ["rbf"]*4, [], [], [], "cpu", None)
+        params = dict(alpha=.01, kernel_blocks=np.repeat(np.arange(4), 4).tolist(),
+                      kernel_types=["rbf", "matern32", "matern52", "rational_quadratic"]*4,
+                      gammas=[.1]*16, kernel_weights=[(1-5e-13)/15]*15 + [5e-13])
+        events, diag = [], {}
+        with using(["active_set"]), patch("g3.set_resident") as resident, \
+                patch("g1.evaluate", return_value=(None, 1., np.zeros(31))), \
+                patch("g3._gamma_centers_from_distance_cache", return_value=[.1]*4), \
+                patch("g3._stream_alternate", return_value=(.1, [1.])), \
+                patch("g3.slopes", return_value=[-1.]):
+            mix, blocks, point = expand(base, {}, params, "", [[.01, 1.]]*4, None,
+                lambda: False, events, 1, None, diagnostics=diag)
+        self.assertEqual(events[0]["pruned"], 1)
+        self.assertEqual(events[0]["pruned_mass"], 5e-13)
+        self.assertEqual(events[0]["added"], [(3, "rational_quadratic")])
+        self.assertFalse(diag["capacity"])
+        self.assertEqual(len(blocks), 16)
+        self.assertEqual(mix.kernel_types, params["kernel_types"])
+        self.assertEqual(point[-1], 0.)
+        np.testing.assert_allclose(point[-16:-1], 1/15, rtol=1e-15)
+        # The other three profiles still use block 3's base distance.
+        self.assertFalse(any(not call.args[-1] for call in resident.call_args_list))
+
+    def test_screen_releases_only_unused_distances(self):
+        from g3 import expand
+        from pytorch_backend import TorchDistanceCache
+        from composite_krr.cv_memory import using
+        base = TorchDistanceCache([], ["a", "b"], ["rbf"]*2, [], [], [], "cpu", None)
+        extras = {(0, "l1"): base, (1, "l1"): base}
+        params = dict(alpha=.01, kernel_blocks=[0, 0, 1, 1],
+                      kernel_types=["rbf", "laplacian", "rbf", "laplacian"],
+                      gammas=[.1]*4, kernel_weights=[.4, 0., 5e-13, .6-5e-13])
+        with using(["active_set"]), patch("g3.set_resident") as resident, \
+                patch("g1.evaluate", return_value=(None, 1., np.zeros(5))), \
+                patch("g3._gamma_centers_from_distance_cache", return_value=[.1]*2):
+            mix, _, _ = expand(base, extras, params, "", [[.01, 1.]]*2, None,
+                               lambda: True, [], 1, None)
+        resident.assert_called_once_with(base, 1, False)
+        self.assertEqual(list(extras), [(1, "l1")])
+        self.assertEqual(mix.kernel_types, ["rbf", "laplacian"])
+
+    def test_refit_compacts_winner_without_editing_cv_trial(self):
+        case = fixtures.SearchEvidenceTests()
+        case.setUp()
+        estimator = case.estimator().set_params(regressor__kernel_products=[])
+        opts = case.options() | dict(cached_scoring_backend="pytorch", pytorch_device="cpu",
+                                     distance_cache_storage="device_packed", refit=True)
+        winner = dict(regressor__alpha=.01, regressor__kernel_blocks=[1, 0, 1, 0],
+                      regressor__kernel_types=["rbf", "laplacian", "matern32", "matern52"],
+                      regressor__gammas=[.1, .2, .3, .4],
+                      regressor__kernel_weights=[0., 1e-12, 5e-13, 1-1.5e-12])
+        for arm, module in (("g3", "g1"), ("g4h20", "g4")):
+            stage = SimpleNamespace(stage_name=arm, best_score_=-.1, best_params_=winner)
+            clock = SimpleNamespace(arm=arm, start=lambda cache: None, finish=lambda journal: None)
+            with TemporaryDirectory() as out, patch(module+".optimize", return_value=stage):
+                fit = staged_random_search_cv(estimator, case.X, case.y, search_clock=clock,
+                                              search_output_dir=out, **opts)
+                summary = json.loads((Path(out)/"search_summary.json").read_text())
+            self.assertEqual(summary["selected"]["params"], fit.best_params_)
+            self.assertEqual(fit.stage1.best_params_["regressor__kernel_weights"][2], 5e-13)
+            model = fit.best_estimator_.regressor_
+            self.assertEqual(model.kernel_blocks, [0, 0])
+            self.assertEqual(model.kernel_types, ["laplacian", "matern52"])
+            self.assertEqual(model.gammas, [.2, .4])
+            self.assertAlmostEqual(sum(model.kernel_weights), 1., places=15)
+            self.assertGreaterEqual(model.kernel_weights[0], 1e-12)
+            np.testing.assert_allclose(fit.best_estimator_.predict(case.X),
+                clone(estimator).set_params(**fit.best_params_).fit(case.X, case.y).predict(case.X))
+
     def test_streamed_alternate_matches_resident_screen(self):
         import torch
         from dataclasses import replace

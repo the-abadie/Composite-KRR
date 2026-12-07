@@ -363,7 +363,7 @@ records `default_refined`, `kernel_family_selected` and, when applicable,
 
 Use `"g3"` and a sibling `task/g3/seed_1` output for active-set mixtures.
 G3 uses G2.5's first half, then two timed rounds of screening and joint
-refinement. Each round drops zero weights and uses one primal and adjoint
+refinement. Each round prunes the mixture and uses one primal and adjoint
 solve per fold to score inactive descriptor/family pairs. A direction
 transfers a small fraction of the current mixture to one new term at fixed
 alpha. The bandwidth starts at the strongest term on the same descriptor
@@ -459,9 +459,19 @@ diagnostic screen. No other search trial settings determine this budget.
 The Torch gradient search skips exactly zero-weight terms when building
 training and validation kernels. Their bandwidth derivatives are zero.
 The weight derivative still needs the term so the optimizer can reactivate
-it. Tiny positive weights stay active. Additive Torch refits and predictions
-also skip zero terms. Product models retain bases needed by interactions.
-The distance cache and the size of the shared Cholesky factor are unchanged.
+it. During local refinement, tiny positive weights stay active. Additive
+Torch refits and predictions skip zero terms. Product models retain bases
+needed by interactions.
+
+Before each fresh G3 or G4 screen and before final refitting, the search
+removes weights strictly below `1e-12` and renormalizes the retained terms.
+Pruned families can re-enter at zero weight in the same screen. A shared
+distance stays resident while a survivor uses it. Unused alternate distances
+are released and K1 moves unused base distances to host memory. The shared
+Cholesky factor keeps the same dimensions. Each `g3_screen` records the
+threshold, removed count and removed mass. CV scores and trial history
+describe the original evaluations. The selected parameters and saved model
+use the compact mixture without an extra CV evaluation.
 
 For G4 only, add `"search_profile": true` to the existing `reporting` object
 to collect `settings.search_timing.profile` in `search_summary.json`.

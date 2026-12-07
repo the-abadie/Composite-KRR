@@ -791,7 +791,11 @@ def staged_random_search_cv(
                 timings = [(time_cache_start, time_cache_end, cache_timing_label),
                            (time_gamma_start, time_gamma_end, "Training: Bandwidth Prior Estimation"),
                            (start, stage_clock(), f"Training: {stage.stage_name} search")]
-                return _finish_search(stage, estimator, X, y, stage.best_params_, refit,
+                final_params = stage.best_params_
+                if search_clock.arm == "g3" or search_clock.arm.startswith("g4"):
+                    from g3 import prune_mixture
+                    final_params = prune_mixture(final_params, prefix)
+                return _finish_search(stage, estimator, X, y, final_params, refit,
                                       cached_scoring_backend, stage_clock, timings, journal,
                                       stage1=stage, stage2=None, stage3=None)
         stage1_estimator = _clone_with_params(
