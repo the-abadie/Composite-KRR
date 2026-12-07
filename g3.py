@@ -123,8 +123,94 @@ def _stream_alternate(base, build, i, families, bounds, vectors, baseline):
     return gamma, slopes(replace(base, folds=staged), 0, candidates, vectors, baseline)
 
 
+def _quadratic(loss, slope, step, observed):
+    """Return curvature, proposed mass and bounded predicted loss reduction."""
+    if observed is None:
+        return None, 0., 0.
+    remainder = observed - loss - slope*step
+    curvature = 2*remainder / step**2
+    if remainder <= 32*np.finfo(float).eps*max(abs(loss), abs(observed), abs(slope*step)):
+        gain = max(0., loss-observed)
+        return curvature, step if gain else 0., gain
+    mass = min(-slope/curvature, 4*step)
+    return curvature, mass, -mass*(slope + .5*curvature*mass)
+
+
+def _probe(cache, point, epsilons, profile):
+    """Screening only. A failed factorization cannot win admission or initialization."""
+    from g1 import evaluate, FoldCholeskyError
+    try:
+        errors, loss, _ = evaluate(cache, point, gradient=False, epsilons=epsilons, profile=profile)
+    except FoldCholeskyError:
+        return None, None
+    return float(errors.mean()), float(loss)
+
+
+def _rerank(base, extras, live, ranked, build, loss, evaluate_terms):
+    # Probe a single temporary geometry at a time, sharing it among sibling profiles.
+    shortlist = []
+    groups = {}
+    for candidate in sorted(ranked):
+        slope, i, family, gamma = candidate
+        if slope >= 0 or len(shortlist) == 8:
+            break
+        key = i, metric_of(family)
+        if other_metric(base, i, family) and key not in extras and len(extras) >= MAX_EXTRA_METRICS:
+            continue
+        shortlist.append(candidate)
+        groups.setdefault(key, []).append(candidate)
+    records = {}
+    for key, siblings in groups.items():
+        i, metric = key
+        alternate = metric != metric_of(base.kernel_types[i])
+        temporary = alternate and key not in extras
+        restore = not alternate and enabled("active_set") and not any(
+            b == i and metric_of(f) == metric for b, f, _, _ in live)
+        if temporary:
+            extras[key] = build(i, siblings[0][2])
+        if restore:
+            set_resident(base, i, True)
+        try:
+            for candidate in siblings:
+                slope, _, family, gamma = candidate
+                step = float(np.clip(.01*loss / -slope, 1e-12, .01))
+                trial = [(b, f, g, w*(1-step)) for b, f, g, w in live]
+                mae, observed = evaluate_terms(trial + [(i, family, gamma, step)])
+                curvature, mass, gain = _quadratic(loss, slope, step, observed)
+                records[candidate] = dict(candidate=candidate, step=step, mae=mae,
+                    smooth_loss=observed, curvature=curvature, mass=mass, predicted_gain=gain)
+        finally:
+            if temporary:
+                del extras[key]
+            if restore:
+                set_resident(base, i, False)
+    # Keep the slope order as a tie breaker. If several shortlisted profiles
+    # compete for the last geometry, fill spare slots from the remaining slopes.
+    order = sorted(shortlist, key=lambda c: -records[c]['predicted_gain'])
+    order = [c for c in order if records[c]['mae'] is not None]
+    order.extend(c for c in sorted(ranked) if c not in records)
+    return order, records
+
+
+def _joint_start(x, n, masses, incumbent, probe):
+    """Transfer at most 10% of the incumbent mass and compare in original units."""
+    masses = np.asarray(masses, dtype=float)
+    best, best_mae, fraction, attempts = x, incumbent, 0., []
+    if masses.sum() > 0:
+        masses = masses * min(1., .1/masses.sum())
+        for scale in (1., .1, .01, .001):
+            trial = x.copy()
+            trial[-n:] *= 1 - scale*masses.sum()
+            trial[-len(masses):] = scale*masses
+            mae, _ = probe(trial)
+            attempts.append(dict(fraction=scale, mae=mae))
+            if mae is not None and mae < best_mae:
+                best, best_mae, fraction = trial, mae, scale
+    return best, fraction, attempts
+
+
 def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, epsilons, *,
-           diagnostics=None, profile=None, strategy=None, channels=None):
+           diagnostics=None, profile=None, strategy=None, channels=None, admission=None):
     """Prune zeroes, rank inactive families with one shared adjoint per fold and admit up to four."""
     from g1 import evaluate
     original = params[prefix+"kernel_weights"]
@@ -144,16 +230,16 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
             if i not in live_base:
                 set_resident(base, i, False)
 
-    def point():
-        return np.r_[np.log(params[prefix+"alpha"]), np.log([r[2] for r in live]),
-                     powers([r[1] for r in live]), [r[3] for r in live]]
+    def point(terms):
+        return np.r_[np.log(params[prefix+"alpha"]), np.log([r[2] for r in terms]),
+                     powers([r[1] for r in terms]), [r[3] for r in terms]]
 
-    def current():
-        return view(base, extras, [(i, f) for i, f, _, _ in live])
+    def current(terms):
+        return view(base, extras, [(i, f) for i, f, _, _ in terms])
 
     vectors = []
-    x = point()
-    _, smooth_loss, gradient = evaluate(current(), x, epsilons=epsilons, adjoints=vectors, profile=profile)
+    x = point(live)
+    errors, smooth_loss, gradient = evaluate(current(live), x, epsilons=epsilons, adjoints=vectors, profile=profile)
     if diagnostics is not None:
         diagnostics.update(point=x, gradient=gradient, blocks=[r[0] for r in live],
                            n_powers=len(x)-2*len(live)-1)
@@ -190,8 +276,13 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
                 values = slopes(source, index, candidates, vectors, baseline)
                 del source
             ranked.extend((float(s), i, f, float(g)) for (f, g), s in zip(candidates, values))
-    added, admitted_slopes = [], []
-    for slope, i, family, gamma in sorted(ranked):
+    order, records = sorted(ranked), {}
+    if admission:
+        def evaluate_terms(terms):
+            return _probe(current(terms), point(terms), epsilons, profile)
+        order, records = _rerank(base, extras, live, ranked, build, smooth_loss, evaluate_terms)
+    added, admitted_slopes, masses = [], [], []
+    for slope, i, family, gamma in order:
         if slope >= 0 or len(added) == 4 or len(live) == MAX_TERMS:
             break
         key = i, metric_of(family)
@@ -204,6 +295,19 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
         live.append((i, family, gamma, 0.))
         added.append((i, family))
         admitted_slopes.append(slope)
+        masses.append(records.get((slope, i, family, gamma), {}).get("mass", 0.))
+    mix, start = current(live), point(live)
+    if admission:
+        incumbent = float(errors.mean())
+        fraction, attempts = 0., []
+        if admission == "c1b":
+            start, fraction, attempts = _joint_start(start, len(live), masses, incumbent,
+                lambda trial: _probe(mix, trial, epsilons, profile))
+        if diagnostics is not None:
+            diagnostics["admission_probes"] = len(records) + len(attempts)
+        journal.append(dict(event="g4_admission", cycle=cycle, strategy=admission,
+            incumbent_mae=incumbent, smooth_loss=smooth_loss, probes=list(records.values()),
+            added=added, joint=attempts, fraction=fraction, initial_weights=start[-len(live):]))
     if diagnostics is not None:
         diagnostics.update(smooth_loss=smooth_loss, admitted_slopes=admitted_slopes,
                            min_slope=min((s for s, *_ in ranked), default=None), added=len(added),
@@ -211,4 +315,4 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
     journal.append(dict(event="g3_screen", cycle=cycle, pruned=pruned, prune_threshold=PRUNE_WEIGHT,
                         pruned_mass=fsum(w for w in original if w < PRUNE_WEIGHT),
                         directions=ranked, added=added, extra_metrics=len(extras)))
-    return current(), [i for i, _, _, _ in live], point()
+    return mix, [i for i, _, _, _ in live], start

@@ -457,12 +457,33 @@ SLSQP. All methods share the same local cap. The journal records attempted
 and accepted fractions in `g4_expansion_step` or `g4_directional`, along with
 the usual per-trial CV scores, elapsed time and evaluation counts.
 
+**Curvature-aware admission.** For H20, set `search.g4_budget.admission_strategy`
+to `"c1a"` or `"c1b"` alongside `"expansion_strategy": "calibrated"` for the
+A2 comparison. Omitting the admission option preserves slope ranking.
+Both variants probe up to eight eligible negative slopes per fresh expansion.
+For smoothed CV loss L and slope g, transfer `clip(0.01 L / |g|, 1e-12, 0.01)`
+of the incumbent mixture to the candidate at fixed ridge and bandwidths.
+Fit a quadratic from L, g and this probe. Rank by predicted reduction at the
+minimum bounded to four probe widths. For nonpositive or numerically unresolved
+curvature, use only observed improvement. Failed factorizations exclude the
+candidate. If geometry limits block shortlisted terms, fill remaining slots in
+original slope order at zero weight.
+
+C1a starts newly admitted terms at zero. C1b caps their combined proposed mass
+at 10%, then tests fractions 1, 0.1, 0.01 and 0.001. It keeps the lowest exact
+CV MAE including the unchanged mixture, which wins ties. C1b cannot be combined
+with directional initialization. The `g4_admission` event records probes,
+ranking estimates, joint steps and initial weights. Probes count toward
+`objective_evaluations` and `admission_probes` outside the local refinement
+caps. They only guide screening. The optimizer evaluates the selected start
+as a normal trial. Reused screens and the final diagnostic screen add no probes.
+
 G4 scores 96 seeded Sobol points, refines 2–8 diverse starts independently,
 then reopens the best exact CV solution for each G3-style mixture expansion.
 Each local call ends on solver termination or its evaluation ceiling. Line
 searches reuse fold vectors and defer gradient contractions until requested.
 The example allows 1,381 five-fold objective evaluations including the final
-diagnostic screen. No other search trial settings determine this budget.
+diagnostic screen, plus any optional admission probes.
 
 The Torch gradient search skips exactly zero-weight terms when building
 training and validation kernels. Their bandwidth derivatives are zero.

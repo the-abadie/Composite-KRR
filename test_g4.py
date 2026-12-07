@@ -11,6 +11,55 @@ from run_config import KRRConfig, run
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
 class G4Tests(unittest.TestCase):
+    def test_curvature_ranking_and_joint_safeguard(self):
+        from types import SimpleNamespace
+        from g3 import _rerank, _joint_start, _quadratic
+        base = SimpleNamespace(kernel_types=['rbf'])
+        ranked = [(-1000., 0, 'matern32', .1), (-10., 0, 'matern52', .1)]
+        def probe(terms):
+            (_, _, _, old), (_, family, _, t) = terms
+            self.assertAlmostEqual(old+t, 1.)
+            slope, h = (-1000., 1e10) if family == 'matern32' else (-10., 1e3)
+            loss = 1 + slope*t + .5*h*t*t
+            return loss, loss
+        order, records = _rerank(base, {}, [(0,'rbf',.1,1.)], ranked, None, 1., probe)
+        self.assertEqual(order, ranked[::-1])
+        self.assertAlmostEqual(records[ranked[0]]['mass'], 1e-7, places=14)
+        self.assertAlmostEqual(records[ranked[1]]['mass'], .004)  # four probe widths
+        self.assertEqual(_quadratic(1., -1., .01, .98)[1], .01)
+        self.assertEqual(_quadratic(1., -1., .01, None)[1], 0.)
+        x = np.array([7., .75, .25, 0., 0.])
+        scores = iter([None, .9, .92, .99])
+        start, scale, attempts = _joint_start(x, 4, [.2,.3], 1., lambda p: (next(scores), None))
+        self.assertEqual(scale, .1)
+        np.testing.assert_allclose(start, [7., .7425, .2475, .004, .006])
+        self.assertEqual(len(attempts), 4)
+        fallback, scale, _ = _joint_start(x, 4, [.01,.02], 1., lambda p: (1., None))
+        np.testing.assert_array_equal(fallback, x)
+        self.assertEqual(scale, 0.)
+
+    def test_curvature_shortlist_reuses_temporary_geometry_and_respects_cap(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from g3 import _rerank
+        base = SimpleNamespace(kernel_types=['rbf']*10)
+        extras = {(0, 'l1'): object(), (1, 'l1'): object()}
+        build = Mock()
+        ranked = [(-20., 2, 'mahalanobis:matern32', .1), (-19., 2, 'mahalanobis:matern52', .1)]
+        ranked += [(-10.+i, i, 'matern32', .2) for i in range(9)]
+        def probe(terms):
+            self.assertLessEqual(len(extras), 3)
+            return .9, .9
+        args = (base, extras, [(0, 'rbf', .1, 1.)], ranked, build, 1., probe)
+        _, records = _rerank(*args)
+        build.assert_called_once()
+        self.assertEqual(len(records), 8)
+        self.assertEqual(len(extras), 2)
+        extras[3, 'l1'] = object()
+        _, records = _rerank(*args)
+        self.assertNotIn(ranked[0], records)
+        build.assert_called_once()
+
     def test_group_rates_survive_weight_backtracking(self):
         from unittest.mock import Mock, patch
         from g4 import Local
@@ -109,22 +158,28 @@ class G4Tests(unittest.TestCase):
             for name, data in [('x', x), ('z', x**2), ('y', np.exp(x[:, 0] + x[:, 2]**2/4))]:
                 np.save(root/f'{name}.npy', data)
             starts = None
-            for strategy in (None, 'small_lr', 'calibrated', 'adaptive', 'direct', 'directional',
-                             'decoupled', 'alternating', 'group_adaptive'):
-                out = root/str(strategy)/'g4h20'/'seed_1'
+            for variant in (None, 'small_lr', 'calibrated', 'adaptive', 'direct', 'directional',
+                            'decoupled', 'alternating', 'group_adaptive', 'c1a', 'c1b'):
+                admission = variant if variant in ('c1a','c1b') else None
+                strategy = 'calibrated' if admission else variant
+                out = root/str(variant)/'g4h20'/'seed_1'
                 cfg = KRRConfig.from_mapping(dict(
                     descriptors=[dict(id=k, path=str(root/f'{k}.npy'), kernel=f)
                                  for k, f in [('x','rbf'), ('z','laplacian')]],
                     target=dict(path=str(root/'y.npy'), normalization='log_standard'),
                     split=dict(mode='random', n_train=36, n_folds=3),
                     search=dict(paired_optimizer='g4h20', g4_budget=dict(starts=2, initial_evaluations=12,
-                        expansion_strategy=strategy, cycles=2, cycle_evaluations=50, metric_strategy='m4a')),
+                        expansion_strategy=strategy, admission_strategy=admission,
+                        cycles=2, cycle_evaluations=50, metric_strategy='m4a')),
                     execution=dict(backend='pytorch', n_jobs=1, torch=dict(device='cpu'),
                                    distance_cache=dict(n_jobs=1, storage='device_packed')),
                     reporting=dict(search_profile=True), output=dict(directory=str(out)), verbosity=0))
                 if strategy:
                     with self.assertRaises(ValueError):
                         cfg.with_overrides({'search.g4_budget.safeguard_expansion': True})
+                if admission == 'c1b':
+                    with self.assertRaises(ValueError):
+                        cfg.with_overrides({'search.g4_budget.expansion_strategy': 'directional'})
                 run(cfg)
                 events = list(map(json.loads, (out/'search_history.jsonl').read_text().splitlines()))
                 trials = [r for r in events if r['event']=='trial']
@@ -141,7 +196,25 @@ class G4Tests(unittest.TestCase):
                     if strategy in ('direct', 'directional'):
                         self.assertNotIn('adam', methods)
                 end = next(e for e in events if e['event']=='g4_end')
-                self.assertEqual(end['objective_evaluations'], len(trials)+end['screens'])
+                screens = [e for e in events if e['event']=='g4_admission']
+                probes = sum(len(e['probes'])+len(e['joint']) for e in screens)
+                self.assertEqual(end['admission_probes'], probes)
+                self.assertEqual(end['objective_evaluations'], len(trials)+end['screens']+probes)
+                if admission:
+                    self.assertGreater(probes, 0)
+                    profile = json.loads((out/'search_summary.json').read_text())['settings']['search_timing']['profile']
+                    self.assertEqual(profile['calls']['cholesky'], 3*end['objective_evaluations'])
+                    self.assertTrue(all(e['cycle']<=2 and len(e['probes'])<=8 for e in screens))
+                    first = screens[0]
+                    if admission == 'c1a':
+                        self.assertFalse(first['joint'])
+                        self.assertEqual(first['initial_weights'][-1], 0.)
+                    else:
+                        self.assertEqual(len(first['joint']), 4)
+                        best = min([first['incumbent_mae']] + [j['mae'] for j in first['joint']])
+                        self.assertAlmostEqual(-expanded[0]['mean_score'], best, places=7)
+                    np.testing.assert_allclose(expanded[0]['params']['kernel_weights'],
+                                               first['initial_weights'], atol=1e-14)
                 if strategy in ('calibrated', 'adaptive'):
                     self.assertTrue(any(e['event']=='g4_expansion_step' for e in events))
                 if strategy == 'small_lr':

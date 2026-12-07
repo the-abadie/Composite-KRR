@@ -379,7 +379,7 @@ class Search:
         self.journal, self.clock = journal, clock
         self.profile = getattr(clock, 'profile', None)
         self.smoothing = [1e-4*_fold_scale(f) for f in base.folds]
-        self.gradients = self.screens = self.rejected = 0
+        self.gradients = self.screens = self.rejected = self.probes = 0
         self.best = SimpleNamespace(stage_name=clock.arm.upper(), best_score_=-np.inf,
                                     cv_results_=dict(params=[], mean_test_score=[], std_test_score=[]))
         self.stage = journal.stage(self.best.stage_name, requested_trials=None,
@@ -392,7 +392,8 @@ class Search:
 
     def counts(self):
         return dict(elapsed_seconds=perf_counter()-self.clock.started,
-                    objective_evaluations=self.stage.n_trials+self.screens+self.rejected,
+                    objective_evaluations=self.stage.n_trials+self.screens+self.rejected+self.probes,
+                    admission_probes=self.probes,
                     gradient_evaluations=self.gradients, screens=self.screens)
 
     def event(self, event, **kwargs):
@@ -481,7 +482,11 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
                 mix, blocks, x = expand(cache, extras, screened, prefix, legal,
                                         build_alternate, lambda: False, journal, cycle, search.smoothing,
                                         diagnostics=diag, profile=profile, strategy=strategy,
+                                        admission=getattr(budget, "admission_strategy", None)
+                                        if cycle <= budget.cycles else None,
                                         channels=getattr(clock, "wasserstein_channels", {}))
+            if diag.get('admission_probes'):
+                search.probes += diag['admission_probes']
             search.screens += 1
             search.gradients += 1
             bounds = search.bounds(diag['blocks'])

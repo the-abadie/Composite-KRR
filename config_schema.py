@@ -224,6 +224,9 @@ class FamilySchedule(ConfigModel):
 
 
 class G4Budget(ConfigModel):
+    admission_strategy: Literal["c1a", "c1b"] | None = Field(
+        default=None, exclude_if=lambda v: v is None,
+        description="Curvature ranking with zero (c1a) or safeguarded quadratic (c1b) initialization.")
     expansion_strategy: Literal["small_lr", "calibrated", "adaptive", "direct", "directional",
                                 "decoupled", "alternating", "group_adaptive"] | None = Field(
         default=None, exclude_if=lambda v: v is None, description="Override only H20 expansion refinement.")
@@ -415,6 +418,10 @@ class RunConfig(ConfigModel):
             raise ValueError("Specify search.g4_budget exactly for G4 searches.")
         if g4:
             budget = self.search.g4_budget
+            if budget.admission_strategy and self.search.paired_optimizer != "g4h20":
+                raise ValueError("Curvature admission requires g4h20.")
+            if budget.admission_strategy == "c1b" and budget.expansion_strategy == "directional":
+                raise ValueError("Directional initialization requires zero-weight admissions.")
             if budget.expansion_strategy and (self.search.paired_optimizer != "g4h20" or budget.safeguard_expansion):
                 raise ValueError("Expansion strategies require g4h20 with safeguard_expansion disabled.")
             if budget.safeguard_expansion and self.search.paired_optimizer != "g4h20":
