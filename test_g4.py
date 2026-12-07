@@ -11,6 +11,43 @@ from run_config import KRRConfig, run
 
 @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
 class G4Tests(unittest.TestCase):
+    def test_group_rates_survive_weight_backtracking(self):
+        from unittest.mock import Mock, patch
+        from g4 import Local
+        for strategy in ('decoupled', 'alternating', 'group_adaptive'):
+            search = Mock(gradients=0)
+            search.bounds.return_value = np.array([[-2., 2.]]*3)
+            search.best.best_score_ = -1.
+            start = np.array([0., 0., 0., 1.4, 1., 0.])
+            cache = Mock(kernel_types=['power:1.4', 'rbf'])
+            points = []
+            def score(cache, blocks, x, *args):
+                points.append(x.copy())
+                loss = 1. + (x[-1]-.0003)**2 - .01*x[:4].sum()
+                return loss, loss
+            search.trial.side_effect = score
+            local = Local(search, cache, [0, 1], start, 0, 1, 200)
+            local.strategy = strategy
+            with patch('g4.deferred_gradient', side_effect=lambda *a, **kw:
+                       np.array([-.01]*4 + [1., -1.])):
+                local.adam(start, 40)
+            events = [c.kwargs for c in search.event.call_args_list if c.args[0]=='g4_expansion_step']
+            self.assertEqual(events[0]['group'], 'weights')
+            self.assertEqual(events[0]['accepted_fraction'], .01)
+            self.assertEqual(events[1]['rate_multiplier'], 1.)
+            self.assertEqual(events[1]['accepted_fraction'], 1.)
+            self.assertGreater(local.best_x[0], .1)
+            self.assertLessEqual(len(points), 40)
+            np.testing.assert_allclose(np.array(points)[:, -2:].sum(axis=1), 1.)
+            if strategy == 'decoupled':
+                self.assertEqual(len(events), 2)
+            elif strategy == 'group_adaptive':
+                self.assertEqual([e['group'] for e in events[:4]], ['weights','alpha','gammas','powers'])
+                self.assertEqual(events[4]['rate_multiplier'], .01)
+            else:
+                self.assertEqual(events[2]['rate_multiplier'], .01)
+                self.assertTrue(any(e['group']=='continuous' for e in events[3:]))
+
     def test_calibration_persists_and_adaptive_rate_recovers(self):
         from unittest.mock import Mock, patch
         from g4 import Local
@@ -72,7 +109,8 @@ class G4Tests(unittest.TestCase):
             for name, data in [('x', x), ('z', x**2), ('y', np.exp(x[:, 0] + x[:, 2]**2/4))]:
                 np.save(root/f'{name}.npy', data)
             starts = None
-            for strategy in (None, 'small_lr', 'calibrated', 'adaptive', 'direct', 'directional'):
+            for strategy in (None, 'small_lr', 'calibrated', 'adaptive', 'direct', 'directional',
+                             'decoupled', 'alternating', 'group_adaptive'):
                 out = root/str(strategy)/'g4h20'/'seed_1'
                 cfg = KRRConfig.from_mapping(dict(
                     descriptors=[dict(id=k, path=str(root/f'{k}.npy'), kernel=f)

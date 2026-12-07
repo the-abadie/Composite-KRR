@@ -439,8 +439,16 @@ and cannot be combined with `safeguard_expansion`.
 | `small_lr` | Adam with weight rate 0.000025 and unchanged log-scale rate 0.12. |
 | `calibrated` | Backtrack the first Adam proposal and multiply both rates by the accepted fraction for the rest of the warm-up. |
 | `adaptive` | Backtrack each Adam proposal, retain the reduced multiplier, and grow it by 1.5 after full successes, up to 1. Hand off on failure. |
+| `decoupled` (A6) | Calibrate weights first, then all continuous parameters at the accepted point. Use the two independent multipliers for subsequent joint Adam updates. |
+| `alternating` (A7) | Alternate weights and continuous parameters. Backtrack each group separately and retain its reduced multiplier. |
+| `group_adaptive` (A8) | Cycle through weights, log ridge, log bandwidths and any power exponents. Backtrack independently and grow only the successful group's multiplier by 1.5 after a full step, up to 1. |
 | `direct` | Start SLSQP immediately at the screened incumbent. |
 | `directional` | Move up to 10% of incumbent mass to new terms in proportion to the magnitudes of their negative screened slopes. Backtrack using safeguarded quadratic interpolation of the smooth objective, selecting the lowest exact CV MAE including the incumbent. |
+
+For A6–A8, each group keeps separate moments and a separate update count.
+A failed line search freezes only that group for this warm-up. When all groups
+fail, SLSQP takes over at the best evaluated point. The journal identifies the
+group for each probe sequence.
 
 Adam probes count against the usual one-fifth allowance. Directional probes
 use at most ten objective-only evaluations and reserve at least one evaluation

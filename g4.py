@@ -175,7 +175,7 @@ class Local:
                           options=dict(ftol=1e-12, gtol=1e-6, maxiter=self.limit, maxls=30))
         return str(result.message)
 
-    def expansion_step(self, start, proposal, steps, *, multiplier=1.):
+    def expansion_step(self, start, proposal, steps, *, multiplier=1., group=None):
         """Probe the feasible Adam segment using only the warm-up allowance."""
         initial = self.best_mae
         attempts = []
@@ -197,7 +197,8 @@ class Local:
                 break
         self.search.event('g4_expansion_step', branch=self.branch, cycle=self.cycle,
                           initial_mae=initial, attempts=attempts, accepted_fraction=accepted,
-                          rate_multiplier=multiplier, best_mae=self.best_mae)
+                          rate_multiplier=multiplier, best_mae=self.best_mae,
+                          **({"group": group} if group else {}))
         self.accepted_fraction = accepted
         return self.best_x.copy() if accepted is not None else None
 
@@ -240,8 +241,74 @@ class Local:
                           mixture=mix.tolist(), slope=slope, attempts=probes,
                           accepted_fraction=accepted, best_mae=self.best_mae)
 
+    def grouped_adam(self, point, steps):
+        """H20 expansion only. Each group owns its rate, moments and bias clock."""
+        k, n = len(self.bounds), len(self.blocks)
+        groups = {"weights": slice(k, None)}
+        adaptive = self.strategy == "group_adaptive"
+        if adaptive:
+            groups.update(alpha=slice(0, 1), gammas=slice(1, n+1))
+            if k > n+1:
+                groups["powers"] = slice(n+1, k)
+        else:
+            groups["continuous"] = slice(0, k)
+        rates = dict.fromkeys(groups, 1.)
+        ticks = dict.fromkeys(groups, 0)
+        m, v = np.zeros_like(point), np.zeros_like(point)
+        x = point.copy()
+        for turn in range(steps):
+            if self.evals >= steps:
+                break
+            joint = self.strategy == "decoupled" and turn >= len(groups)
+            name = list(groups)[turn % len(groups)]
+            if not joint and not rates[name]:
+                continue
+            grad = self.jac(x)
+            if self.evals >= steps:
+                break
+            if residual(x, grad, self.bounds) <= PG_TOL:
+                return "projected_gradient"
+            proposal = x.copy()
+            decay = .1 + .9*(1.+np.cos(np.pi*turn/steps))/2.
+            for group, idx in groups.items():
+                if (not joint and name != group) or not rates[group]:
+                    continue
+                weights = group == "weights"
+                g = grad[idx]
+                if weights:
+                    g = g - g.mean()
+                ticks[group] += 1
+                t = ticks[group]
+                m[idx] = .9*m[idx] + .1*g
+                v[idx] = .999*v[idx] + .001*g**2
+                lr = (.025 if weights else .12) * rates[group] * decay
+                step = lr / (np.sqrt(v[idx]/(1.-.999**t)) + 1e-8)
+                proposal[idx] -= step*m[idx]/(1.-.9**t)
+                if weights:
+                    proposal[idx] = diagonal_simplex(proposal[idx], step)
+                else:
+                    proposal[idx] = np.clip(proposal[idx], *self.bounds[idx].T)
+            if joint:
+                x = proposal
+                continue
+            # Probes may finish on a rejected point. Resume at the best accepted
+            # point and charge any gradient re-evaluation to this same allowance.
+            accepted = self.expansion_step(x, proposal, steps, multiplier=rates[name], group=name)
+            if accepted is None:
+                rates[name] = 0.
+            else:
+                x = accepted
+                rates[name] *= self.accepted_fraction
+                if adaptive and self.accepted_fraction == 1.:
+                    rates[name] = min(1., 1.5*rates[name])
+            if not any(rates.values()):
+                return "expansion_no_gain"
+        return "step_limit"
+
     def adam(self, point, steps, *, safeguard=False):
         self.method = 'adam'
+        if self.strategy in ("decoupled", "alternating", "group_adaptive"):
+            return self.grouped_adam(point, steps)
         k = len(self.bounds)
         x = point.copy()
         m, v = np.zeros_like(x), np.zeros_like(x)

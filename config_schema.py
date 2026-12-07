@@ -224,7 +224,8 @@ class FamilySchedule(ConfigModel):
 
 
 class G4Budget(ConfigModel):
-    expansion_strategy: Literal["small_lr", "calibrated", "adaptive", "direct", "directional"] | None = Field(
+    expansion_strategy: Literal["small_lr", "calibrated", "adaptive", "direct", "directional",
+                                "decoupled", "alternating", "group_adaptive"] | None = Field(
         default=None, exclude_if=lambda v: v is None, description="Override only H20 expansion refinement.")
     safeguard_expansion: bool = Field(default=False, exclude_if=lambda v: not v,
         description="Backtrack H20's first Adam proposal after adding screened terms.")
