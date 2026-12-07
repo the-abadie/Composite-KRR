@@ -1,14 +1,35 @@
 # Search controls and trial evidence
 
-Every normal configured run saves its numerical search evidence automatically.
-The structured defaults now use the confirmed 650-evaluation search: random
-200/200/50 followed by four recentered 50-trial Bayesian rounds, broader local
-bounds, multivariate TPE and same-run observation reuse. This recipe was adopted
-after the QM7b/QM7/small-Matbench optimizer study on 2026-11-15. Explicit config
-values and frozen historical sources remain unchanged. When reproducing an older
-run, use its full saved configuration and captured engine rather than filling
-omitted fields from today's defaults. New runs start independently; the evidence files are not a resumable
-optimizer checkpoint and are never imported from another model.
+Configured runs record search evidence automatically. Reproduce an older
+run from its saved config and engine revision. The journal records what
+happened during one fit. Each new fit starts independently.
+
+## G4 and H20 journals
+
+For [G4 searches](../README.md#g4-convergence-searches), read
+`search_history.jsonl` alongside the resolved config and `search_summary.json`.
+For live Newton work, [peek](../../experiments/README.md#monitor-newton-studies-with-peek)
+summarizes these events. A partial journal can end before refitting or scoring.
+
+| Evidence | Interpretation |
+|---|---|
+| `trial`, `g4_rejected` | A scored trial has parameters and fold scores. A rejected factorization consumes evaluation budget without a scored trial. |
+| `g3_screen`, `g4_check` | A fresh screen reports additions and pruning. A check can reuse a screen when the incumbent is unchanged. |
+| `g4_admission`, `g4_expansion_step` | Admission probes are additional objective calls. Adam expansion probes use the local allowance. An accepted fraction refers to that expansion event only. |
+| `g4_gradient`, `g4_local_end` | Gradient work and a local solver stopping reason. Other starts or cycles may follow. |
+| `g4_cycle_end`, `g4_end` | The cycle gain is a fractional reduction in best exact CV MAE. Only `converged` certifies the configured local checks. `cycle_limit` and `duplicate_stall` are separate stops. |
+
+In [G4's counters](../g4.py), `objective_evaluations` adds recorded trials,
+fresh screens, rejected evaluations and admission probes. Gradient calls have
+their own counter. Read the last complete event on the relevant timer.
+A job's elapsed time also includes startup, distance caching, refit and reporting.
+
+## Staged random and Bayesian search
+
+The default staged budget is 200/200/50 random trials and four recentered
+50-trial Bayesian rounds. The 650-trial ceiling applies to the standard
+single-target search. Explicit configuration and early stopping affect the
+actual count.
 
 With `model.mtl_mode="coupled"`, the kernel search is followed by a
 `Task coupling` stage. Its trial records contain the fixed input-kernel

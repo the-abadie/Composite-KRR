@@ -15,6 +15,8 @@ describes splits, preprocessing, search and output.
 | Change Torch device selection, dtype handling or pairwise distances | [Torch runtime](composite_krr/torch_runtime.py), [Torch distances](composite_krr/torch_distances.py) |
 | Change how estimators and CV interpret descriptor blocks and parameters | [Estimator inputs](composite_krr/estimator_inputs.py), [kernel products and weights](kernel_mixing.py) |
 | Tune parameters or score candidates across folds | [Staged search](search_random.py), [bandwidth estimation](composite_krr/bandwidth.py), [Bayesian search](search_bayes.py), [cached scoring](cached_scoring.py), [batched Torch scoring](pytorch_backend.py) |
+| Change gradient search, kernel admission or H20 | [Fold loss and derivatives](g1.py), [screening and pruning](g3.py), [G4 optimizers](g4.py), [distance strategies](metric_search.py) |
+| Profile CV memory and manage cached distances | [CV memory](composite_krr/cv_memory.py) |
 | Read stored blocks, apply transforms or restore a fitted model | [Descriptor storage](descriptor_storage.py), [preprocessing](preprocess.py), [saved models](saved_model.py) |
 
 When using the engine from a checkout, import `CompositeKRREstimator` or
@@ -30,7 +32,13 @@ alpha/gamma radius, weight-logit radius 3, multivariate TPE and eligible same-ru
 observation reuse. Each fit starts from scratch. Explicit configs override these
 defaults; reproduce historical runs with their complete saved configs and sources.
 
-All runs save numerical trial parameters, fold scores, adaptive bounds and timing
+The [G4 optimizers](#g4-convergence-searches) use explicit evaluation budgets.
+The [H20 distance strategies](#optional-h20-distance-strategies) include M4a.
+Recent ADED studies select H20, M4a and three inner folds in their study
+configs. The engine still defaults to five folds for random splits.
+For a predefined split, the validation file supplies the inner folds.
+
+Configured runs save numerical trial parameters, fold scores, adaptive bounds and timing
 with an independent optimizer-seed option. Search widths, TPE settings and
 meaningful-progress patience are configurable. See [search controls and saved
 evidence](docs/search-evidence.md) for the complete config and artifact format.
@@ -290,12 +298,14 @@ Let `z = gamma * ||x-y||²₂` after preprocessing, with `gamma = 1/(2ℓ²)`.
 | `matern52` | (1+t+t²/3) exp(−t), t = √(10z) |
 | `rational_quadratic` | 1/(1+z), fixed shape α = 1, independent of the KRR ridge penalty |
 
-The three new families reuse RBF squared Euclidean distances. PyTorch evaluates
+For these fixed kernels, Matérn and rational quadratic reuse RBF squared Euclidean distances. PyTorch evaluates
 the kernels on the compute device, including CUDA and batched packed CV.
 Matérn uses a temporary polynomial buffer of at most 64 MiB for contiguous
 float64 batches during inference and CV. Alignment reporting runs on CPU.
 
-**Paired gradient searches.** Set `search.paired_optimizer` to `"control"` and then
+### Time-matched gradient searches
+
+Set `search.paired_optimizer` to `"control"` and then
 `"g1"` in otherwise identical structured runs with sibling outputs such as
 `task/control/seed_1` and `task/g1/seed_1`. Omit the field for ordinary runs.
 Run both on the same device in one allocation. G1 checks the resolved protocol
@@ -384,7 +394,9 @@ repeated) and `regressor__kernel_types` from the winning parameters to
 and weights follow this term order. Supply input descriptors in their
 original configuration order.
 
-**G4 convergence searches.** Use an output ending in `g4s/seed_1` for
+### G4 convergence searches
+
+Use an output ending in `g4s/seed_1` for
 SLSQP. Set these two fields together under `search`. No sibling run is needed.
 
 ```json
@@ -431,19 +443,20 @@ Adam evaluation allowance and appear in `g4_expansion_step` journal events.
 Initial starts, later steps and duplicate stopping are unchanged. Default off.
 
 Alternatively, set `search.g4_budget.expansion_strategy` for H20. Omit the
-field for ordinary H20. These choices leave initial refinement unchanged
+field for ordinary H20 (A0). The A-series labels refer to the December 2026
+Adam studies. These choices leave initial refinement unchanged
 and cannot be combined with `safeguard_expansion`.
 
 | Value | Expansion before SLSQP |
 |---|---|
-| `small_lr` | Adam with weight rate 0.000025 and unchanged log-scale rate 0.12. |
-| `calibrated` | Backtrack the first Adam proposal and multiply both rates by the accepted fraction for the rest of the warm-up. |
-| `adaptive` | Backtrack each Adam proposal, retain the reduced multiplier, and grow it by 1.5 after full successes, up to 1. Hand off on failure. |
+| `small_lr` (A1) | Adam with weight rate 0.000025 and unchanged log-scale rate 0.12. |
+| `calibrated` (A2) | Backtrack the first Adam proposal and multiply both rates by the accepted fraction for the rest of the warm-up. |
+| `adaptive` (A3) | Backtrack each Adam proposal, retain the reduced multiplier, and grow it by 1.5 after full successes, up to 1. Hand off on failure. |
 | `decoupled` (A6) | Calibrate weights first, then all continuous parameters at the accepted point. Use the two independent multipliers for subsequent joint Adam updates. |
 | `alternating` (A7) | Alternate weights and continuous parameters. Backtrack each group separately and retain its reduced multiplier. |
 | `group_adaptive` (A8) | Cycle through weights, log ridge, log bandwidths and any power exponents. Backtrack independently and grow only the successful group's multiplier by 1.5 after a full step, up to 1. |
-| `direct` | Start SLSQP immediately at the screened incumbent. |
-| `directional` | Move up to 10% of incumbent mass to new terms in proportion to the magnitudes of their negative screened slopes. Backtrack using safeguarded quadratic interpolation of the smooth objective, selecting the lowest exact CV MAE including the incumbent. |
+| `direct` (A4) | Start SLSQP immediately at the screened incumbent. |
+| `directional` (A5) | Move up to 10% of incumbent mass to new terms in proportion to the magnitudes of their negative screened slopes. Backtrack using safeguarded quadratic interpolation of the smooth objective, selecting the lowest exact CV MAE including the incumbent. |
 
 For A6–A8, each group keeps separate moments and a separate update count.
 A failed line search freezes only that group for this warm-up. When all groups
@@ -482,8 +495,12 @@ G4 scores 96 seeded Sobol points, refines 2–8 diverse starts independently,
 then reopens the best exact CV solution for each G3-style mixture expansion.
 Each local call ends on solver termination or its evaluation ceiling. Line
 searches reuse fold vectors and defer gradient contractions until requested.
-The example allows 1,381 five-fold objective evaluations including the final
-diagnostic screen, plus any optional admission probes.
+The example caps the main search at **1,376 trial slots**
+(`96 + 3 × 160 + 4 × 200`). Up to five fresh screens bring the objective
+count to 1,381 before optional admission probes. Rejected candidates consume
+slots without producing scored trials. Each CV evaluation uses the configured
+inner folds. See [G4 journal counters](docs/search-evidence.md#g4-and-h20-journals)
+for how to reconcile the totals.
 
 The Torch gradient search skips exactly zero-weight terms when building
 training and validation kernels. Their bandwidth derivatives are zero.
@@ -575,20 +592,20 @@ relative slope (at least -1e-4), and the previous two fractional reductions
 in best exact CV MAE (both below 0.001). Missing directions at capacity
 cannot certify convergence. These are local diagnostics at sampled bandwidths.
 The history records `g4_check`, `g4_local_end`, `g4_gradient`, and `g4_end`
-with search seconds, cumulative evaluations and stop reasons. Each screen
-counts as one objective and gradient evaluation. A trial records counters
+with search seconds, cumulative evaluations and stop reasons. Each fresh screen
+counts as one objective and gradient evaluation. A reused screen adds neither. A trial records counters
 before its optional subsequent Jacobian. The final screen makes no further
 fit. Compare time to accuracy using only exact inner-CV trials.
 
-For all arms, use standard scaling without a readout, or an extensive
-readout with `target.normalization = "yeojohnson_bounded_standard"` and
-`target.yeojohnson_bounds = [0.0, 2.0]`. The latter differentiates through
-the inverse power transform and the atom-count scaling in original units.
-Use one target, a fixed seed, float64 exact PyTorch KRR,
-device or device_packed caching, and additive RBF or Laplacian blocks.
-The separate staged family search, linear baselines and contribution reruns are unsupported.
+Use one named target, a fixed seed, original-space negative MAE, float64
+exact PyTorch KRR, device or `device_packed` caching and additive RBF or
+Laplacian starting kernels. The [target options](#time-matched-gradient-searches)
+also apply to G4. Paired searches exclude separate staged family selection,
+linear baselines, products and kernel-contribution reruns.
 
-**Optional family selection.** With cached exact KRR, `"kernel_family_cv": true`
+### Staged kernel family selection
+
+With cached exact KRR, `"kernel_family_cv": true`
 in `search` still compares only RBF and Laplacian by default. To expand the
 search, include every starting kernel and at least two distinct choices.
 
@@ -1039,7 +1056,7 @@ takes precedence. Relative paths still resolve from the configuration file.
 Configuration strings do not expand arbitrary environment variables, and
 scientific settings are not inherited from the environment.
 
-Specify exactly one of `split.n_train` (training plus CV samples) and
+For random splits, specify exactly one of `split.n_train` (training plus CV samples) and
 `split.train_fraction`. `split.n_samples` defaults to all available samples.
 An explicit sample pool larger than the dataset is an error. Setting either
 split field with `--set` clears the other inherited field. For predefined splits,
@@ -1053,6 +1070,10 @@ Each validation fold must leave at least one training sample. All train,
 validation and held-out index groups must be disjoint.
 
 ### Target transformations
+
+For new ml-dev studies using Yeo–Johnson, select
+`yeojohnson_bounded_standard` and explicit `yeojohnson_bounds: [0.0, 2.0]`.
+Preserve the original transformation and bounds for historical reproduction.
 
 The following recipes support positive, negative, and zero targets, and apply
 standardization after the named nonlinear operation:
