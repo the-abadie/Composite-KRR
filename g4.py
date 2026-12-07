@@ -696,7 +696,8 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     restarted = False
     seen = {}
     detect_duplicates = budget.alternative_restart or clock.arm in ('g4rescue', 'g4h20')
-    for cycle in range(len(gains)+1, budget.cycles+2):
+    last_check = budget.cycles + int(budget.final_diagnostic_screen)
+    for cycle in range(len(gains)+1, last_check+1):
         before = -search.best.best_score_
         scale = max(before, 1e-15)
         # Search.trial replaces the incumbent dict only on strict CV improvement.

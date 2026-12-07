@@ -463,7 +463,7 @@ class G4Tests(unittest.TestCase):
                                min_slope=-1., capacity=False, added=1)
             return SimpleNamespace(kernel_types=['rbf', 'laplacian']), [0, 1], x
         budget = SimpleNamespace(starts=2, initial_evaluations=3, cycles=4,
-                                 cycle_evaluations=5, alternative_restart=True)
+                                 cycle_evaluations=5, alternative_restart=True, final_diagnostic_screen=False)
         for arm in ('g4s', 'g4l', 'g4h', 'g4a'):
             search = Mock(screens=0, gradients=0, lead=1)
             search.bounds.return_value = bounds
@@ -585,6 +585,17 @@ class G4Tests(unittest.TestCase):
                 run(cfg)
                 events = list(map(json.loads, (out/'search_history.jsonl').read_text().splitlines()))
                 trials = [r for r in events if r['event']=='trial']
+                if arm == 'g4s':
+                    self.assertEqual([e['cycle'] for e in events if e['event']=='g4_check'], [1, 2])
+                    diagnostic = root/'diagnostic'/arm/'seed_1'
+                    run(cfg.with_overrides({'search.g4_budget.final_diagnostic_screen': True,
+                                            'output.directory': str(diagnostic)}))
+                    checked = list(map(json.loads, (diagnostic/'search_history.jsonl').read_text().splitlines()))
+                    self.assertEqual([e['cycle'] for e in checked if e['event']=='g4_check'], [1, 2, 3])
+                    self.assertEqual([(e['params'], e['mean_score']) for e in trials],
+                                     [(e['params'], e['mean_score']) for e in checked if e['event']=='trial'])
+                    np.testing.assert_array_equal(np.load(out/'y_predictions.npy'),
+                                                  np.load(diagnostic/'y_predictions.npy'))
                 methods = {r['method'] for r in trials[96:]}
                 self.assertEqual(methods, dict(g4s={'slsqp'}, g4l={'lbfgsb'},
                                                g4h={'adam', 'slsqp'}, g4a={'adam'},

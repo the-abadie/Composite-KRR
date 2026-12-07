@@ -224,6 +224,8 @@ class FamilySchedule(ConfigModel):
 
 
 class G4Budget(ConfigModel):
+    final_diagnostic_screen: bool = Field(default=False,
+        description="Check convergence once more after the last allowed refinement cycle.")
     screening_strategy: Literal["s1", "s2", "s2b2", "b2", "b3"] | None = Field(
         default=None, exclude_if=lambda v: v is None,
         description="A6 screening experiment: five or eight extra metrics, optional repeated scales, or multiscale screening.")

@@ -567,8 +567,9 @@ then reopens the best exact CV solution for each G3-style mixture expansion.
 Each local call ends on solver termination or its evaluation ceiling. Line
 searches reuse fold vectors and defer gradient contractions until requested.
 The example caps the main search at **1,376 trial slots**
-(`96 + 3 × 160 + 4 × 200`). Up to five fresh screens bring the objective
-count to 1,381 before optional admission probes. Rejected candidates consume
+(`96 + 3 × 160 + 4 × 200`). Up to four fresh screens bring the objective
+count to 1,380 before optional admission probes. Enabling the final diagnostic
+screen raises this ceiling to 1,381. Rejected candidates consume
 slots without producing scored trials. Each CV evaluation uses the configured
 inner folds. See [G4 journal counters](docs/search-evidence.md#g4-and-h20-journals)
 for how to reconcile the totals.
@@ -655,7 +656,7 @@ An unchanged incumbent reuses its screen. A further duplicate stops as
 `duplicate_stall` unless convergence already passed. The `g4_restart`
 event records both points. Neither the cycle nor evaluation cap increases.
 
-At the start of each cycle and after the last one, divide the smoothed
+At the start of each cycle, divide the smoothed
 gradient and screened directional derivatives by the incumbent CV MAE
 (floor 1e-15). Check the infinity norm of the feasible unit gradient step in
 log parameters and simplex weights (at most 1e-4), the lowest screened
@@ -665,8 +666,11 @@ cannot certify convergence. These are local diagnostics at sampled bandwidths.
 The history records `g4_check`, `g4_local_end`, `g4_gradient`, and `g4_end`
 with search seconds, cumulative evaluations and stop reasons. Each fresh screen
 counts as one objective and gradient evaluation. A reused screen adds neither. A trial records counters
-before its optional subsequent Jacobian. The final screen makes no further
-fit. Compare time to accuracy using only exact inner-CV trials.
+before its optional subsequent Jacobian. By default the last refinement
+ends with `cycle_limit`. Set `search.g4_budget.final_diagnostic_screen`
+to `true` to check the final incumbent for convergence after that refinement.
+The check can report `converged` and leaves the selected model intact.
+Compare time to accuracy using only exact inner-CV trials.
 
 Use one named target, a fixed seed, original-space negative MAE, float64
 exact PyTorch KRR, device or `device_packed` caching and additive RBF or
