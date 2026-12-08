@@ -209,12 +209,14 @@ class SpatialFFT(TransformerMixin, BaseEstimator):
 
 def descriptor_preprocessing(descriptor):
     """Keep legacy string recipes; carry structured operations through all caches."""
+    options = {}
+    if getattr(descriptor, "clip_sigma", None) is not None:
+        options["clip_sigma"] = descriptor.clip_sigma
     for name in ("spatial_dct", "spatial_fft"):
         operation = getattr(descriptor, name, None)
         if operation is not None:
-            return {"normalization": descriptor.normalization,
-                    name: operation.model_dump(mode="json", exclude_defaults=True)}
-    return descriptor.normalization
+            options[name] = operation.model_dump(mode="json", exclude_defaults=True)
+    return {"normalization": descriptor.normalization, **options} if options else descriptor.normalization
 
 
 def make_target_preprocessor(transform: str, *, smooth_inverse=False):
@@ -291,13 +293,19 @@ def make_data_preprocessor(
 ):
     steps = []
     spatial_operation = None
+    cap = None
     if isinstance(transform, Mapping):
-        operations = set(transform) - {"normalization"}
-        if "normalization" not in transform or len(operations) != 1 or not operations <= {"spatial_dct", "spatial_fft"}:
+        cap = transform.get("clip_sigma")
+        operations = set(transform) - {"normalization", "clip_sigma"}
+        if ("normalization" not in transform or (not operations and cap is None)
+                or len(operations) > 1 or not operations <= {"spatial_dct", "spatial_fft"}):
             raise ValueError("Unknown descriptor preprocessing recipe fields")
-        spatial_operation = next(iter(operations))
-        spatial_options = transform[spatial_operation]
+        if operations:
+            spatial_operation, = operations
+            spatial_options = transform[spatial_operation]
         transform = transform["normalization"]
+        if cap is not None and (transform != "standard" or not np.isfinite(cap) or cap <= 0):
+            raise ValueError("clip_sigma requires standard normalization and a positive finite cap.")
 
     if transform == "none" or transform == "passthrough":
         # logger.debug("Data Preprocesor: none")
@@ -315,6 +323,10 @@ def make_data_preprocessor(
         steps.extend([("log1p", log1p), ("scaler", StandardScaler())])
     else:
         raise ValueError(f'Unknown data transform: "{transform}"')
+
+    if cap is not None:
+        steps.append(("clip", FunctionTransformer(
+            np.clip, kw_args={"a_min": -cap, "a_max": cap}, feature_names_out="one-to-one")))
 
     if spatial_operation is not None and spatial_options is not None:
         options = dict(spatial_options)

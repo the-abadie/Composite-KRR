@@ -30,6 +30,28 @@ class KRRConfigTests(unittest.TestCase):
             self.assertIsNone(cfg.with_overrides({"seed": 123}).spec.search.seed)
             self.assertIsNone(KRRConfig.from_mapping(template()).spec.search.paired_optimizer)
 
+    def test_kite_11_release_template_has_opt_in_clipping(self):
+        from krr_cli import main
+        from preprocess import descriptor_preprocessing
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run.json"
+            self.assertEqual(main(["template", "--preset", "kite-1.1", "--output", str(path)]), 0)
+            self.assertEqual(path.read_bytes(), (ROOT / "presets/kite-1.1.json").read_bytes())
+            cfg = KRRConfig.load(path)
+            cfg.validate(check_paths=False)
+            release = cfg.spec.model_dump(mode="json")
+            previous = KRRConfig.load(ROOT / "presets/kite-1.0.json").spec.model_dump(mode="json")
+            for name in ("run_name", "output"):
+                self.assertNotEqual(release.pop(name), previous.pop(name))
+            self.assertEqual(release, previous)
+            self.assertTrue(all(d.clip_sigma is None for d in cfg.spec.descriptors))
+            release["descriptors"][1]["clip_sigma"] = 10.0
+            clipped = cfg.with_overrides({"descriptors": release["descriptors"]})
+            self.assertEqual(descriptor_preprocessing(clipped.spec.descriptors[0]), "standard")
+            self.assertEqual(descriptor_preprocessing(clipped.spec.descriptors[1]),
+                             {"normalization": "standard", "clip_sigma": 10.0})
+
     def sample(self):
         return {"schema_version": 1, "seed": 12,
                 "descriptors": [{"id": "a", "path": "a.npy", "kernel": "rbf"},

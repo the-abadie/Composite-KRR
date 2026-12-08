@@ -159,6 +159,8 @@ def to_flat(model: RunConfig) -> dict[str, Any]:
         raise ValueError("Target readout and explicit bounds require structured configuration; legacy fields cannot represent it")
     if model.reporting.kernel_alignment != KernelAlignmentConfig():
         raise ValueError("kernel_alignment requires structured configuration; legacy fields cannot represent it")
+    if any(d.clip_sigma is not None for d in model.descriptors):
+        raise ValueError("clip_sigma requires structured configuration; legacy fields cannot represent it")
     if any(d.spatial_dct is not None for d in model.descriptors):
         raise ValueError("spatial_dct requires structured configuration; legacy fields cannot represent it")
     if any(d.spatial_fft is not None for d in model.descriptors):

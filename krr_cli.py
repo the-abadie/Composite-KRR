@@ -14,8 +14,8 @@ def main(argv=None):
         command = commands.add_parser(name)
         command.add_argument("--output", type=Path)
         if name == "template":
-            command.add_argument("--preset", choices=["kite-1.0"],
-                                 help="Start from the frozen KITE 1.0 standard configuration.")
+            command.add_argument("--preset", choices=["kite-1.0", "kite-1.1"],
+                                 help="Start from a versioned KITE standard configuration.")
     for name in ("validate", "run", "resolve", "migrate"):
         command = commands.add_parser(name)
         command.add_argument("config", type=Path)

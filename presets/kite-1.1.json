@@ -1,0 +1,170 @@
+{
+  "schema_version": 1,
+  "seed": 1,
+  "run_name": "kite-1.1-standard",
+  "verbosity": 1,
+  "descriptors": [
+    {
+      "id": "block0",
+      "path": "block0.npy",
+      "archive_key": null,
+      "normalization": "standard",
+      "kernel": "laplacian",
+      "pca_components": null,
+      "pca_whiten": false,
+      "spatial_dct": null,
+      "spatial_fft": null
+    },
+    {
+      "id": "block1",
+      "path": "block1.npy",
+      "archive_key": null,
+      "normalization": "standard",
+      "kernel": "rbf",
+      "pca_components": null,
+      "pca_whiten": false,
+      "spatial_dct": null,
+      "spatial_fft": null
+    }
+  ],
+  "target": {
+    "path": "target.npy",
+    "name": "target",
+    "normalization": "standard"
+  },
+  "split": {
+    "mode": "random",
+    "n_samples": null,
+    "n_train": null,
+    "train_fraction": 0.8,
+    "n_folds": 3,
+    "stratify": false,
+    "n_strata": 5
+  },
+  "kernel_products": [],
+  "model": {
+    "backend": "exact",
+    "nystrom": {
+      "n_landmarks": 2048,
+      "landmark_selection": "random",
+      "batch_size": 2048,
+      "eigenvalue_floor": 1e-12
+    },
+    "mtl_mode": "shared_kernel",
+    "linear_baseline": null
+  },
+  "search": {
+    "g4_budget": {
+      "prune_trial_weights": true,
+      "low_gain_stopping": true,
+      "final_diagnostic_screen": false,
+      "screening_strategy": "s2",
+      "expansion_strategy": "decoupled",
+      "metric_strategy": "m4a",
+      "starts": 3,
+      "initial_evaluations": 160,
+      "cycles": 4,
+      "cycle_evaluations": 200
+    },
+    "paired_optimizer": "g4h20",
+    "seed": null,
+    "history_batch_size": 32,
+    "gamma_prior_decades": 2.5,
+    "refine_decades": 1.0,
+    "top_k_padding_decades": 0.5,
+    "stage3_weight_concentration": 25.0,
+    "task_couplings": [
+      0.0,
+      0.25,
+      0.5,
+      0.75,
+      1.0
+    ],
+    "alpha_bounds": [
+      1e-09,
+      100.0
+    ],
+    "gamma_bounds": [
+      1e-09,
+      100.0
+    ],
+    "random": {
+      "stage1": 200,
+      "stage2": 200,
+      "stage3": 50
+    },
+    "bayesian": {
+      "trials": 200,
+      "rounds": 4,
+      "recenter": true,
+      "reuse_observations": true,
+      "timeout": null,
+      "patience": null,
+      "batch_size": 1,
+      "refine_decades": 0.6,
+      "weight_logit_radius": 3.0,
+      "min_delta_absolute": 0.0,
+      "min_delta_relative": 0.0,
+      "sampler": {
+        "multivariate": true,
+        "group": false,
+        "n_startup_trials": 10,
+        "n_ei_candidates": 24,
+        "constant_liar": false,
+        "consider_endpoints": false,
+        "consider_magic_clip": true,
+        "prior_weight": 1.0
+      }
+    },
+    "top_k_fraction": 0.25,
+    "top_k_min_candidates": 5,
+    "gamma_prior_max_samples": 5000,
+    "scoring": "neg_mean_absolute_error",
+    "target_space": "original"
+  },
+  "execution": {
+    "backend": "pytorch",
+    "dtype": "float64",
+    "n_jobs": 4,
+    "blas_threads": 1,
+    "prediction_batch_size": 2048,
+    "distance_cache": {
+      "memory_options": [
+        "active_set"
+      ],
+      "enabled": true,
+      "storage": "device_packed",
+      "block_size": 2048,
+      "dtype": null,
+      "n_jobs": 4,
+      "memory_fraction": 0.8
+    },
+    "torch": {
+      "device": "cuda:0",
+      "devices": [
+        "cuda:0"
+      ],
+      "candidate_batch_size": 1,
+      "predict_batch_size": 2048,
+      "warmup_size": 512
+    }
+  },
+  "reporting": {
+    "memory_profile": true,
+    "search_profile": true,
+    "kernel_contributions": false,
+    "contribution_bayesian_trials": null,
+    "plot_max_samples": 20000,
+    "kernel_alignment": {
+      "enabled": true,
+      "max_samples": 1000,
+      "include_products": true,
+      "include_target": true,
+      "target_space": "original"
+    }
+  },
+  "output": {
+    "directory": "output/kite-1.1-standard/g4h20/seed_1",
+    "overwrite": false
+  }
+}

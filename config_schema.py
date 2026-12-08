@@ -61,6 +61,8 @@ class DescriptorConfig(ConfigModel):
     path: Text = Field(description="NPY file or compressed-shard JSON manifest; relative paths are relative to this configuration file.")
     archive_key: Text | None = Field(default=None, description="Array or virtual concatenation key in a descriptor shard manifest.")
     normalization: Literal["none", "passthrough", "standard", "log_standard"] = "standard"
+    clip_sigma: PositiveFloat | None = Field(default=None, exclude_if=lambda value: value is None,
+        description="Symmetric cap in training standard deviations after standard scaling, before spatial transforms or PCA.")
     kernel: KernelType = "rbf"
     pca_components: PCAComponents = None
     pca_whiten: bool = False
@@ -68,7 +70,9 @@ class DescriptorConfig(ConfigModel):
     spatial_fft: SpatialFFTConfig | None = Field(default=None, description="Fixed channel-wise orthonormal FFT after fold-fitted normalization; complex coordinates share the descriptor kernel.")
 
     @model_validator(mode="after")
-    def one_spatial_transform(self):
+    def validate_preprocessing(self):
+        if self.clip_sigma is not None and self.normalization != "standard":
+            raise ValueError("clip_sigma requires standard descriptor normalization.")
         if self.spatial_dct is not None and self.spatial_fft is not None:
             raise ValueError("Choose only one of spatial_dct and spatial_fft.")
         return self

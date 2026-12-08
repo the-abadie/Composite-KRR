@@ -26,9 +26,9 @@ and serialized models.
 
 ## Search controls and evidence
 
-**[KITE 1.0 standard](presets/kite-1.0.json)** is the frozen optimizer for
-new KITE comparisons. Use the [release instructions](#kite-10-release)
-to generate a run and identify its memory mode.
+**[KITE 1.1 standard](presets/kite-1.1.json)** adds optional descriptor
+clipping to KITE 1.0. Follow the [release instructions](#kite-11-release)
+to generate a run and identify its preprocessing and memory settings.
 
 The default structured search uses random stages 200/200/50 and four 50-trial
 recentered Bayesian rounds (650 evaluations total), with 0.6-decade local
@@ -341,6 +341,7 @@ IDs and source revisions when reproducing a run.
 | KITE Gamma | G4-H20 + M4a (A0) | Hybrid Adam–SLSQP refinement with adaptive distance selection |
 | KITE 0.5 | A6 | Calibrate Adam steps separately for weights and continuous parameters |
 | KITE 1.0 | A6 + S2 + E4 with low-gain stopping | Screen more block–distance pairs, prune trial weights below 1e-12 and stop on small CV gains |
+| KITE 1.1 | KITE 1.0 with optional F4 clipping | Cap standardized values per descriptor when `clip_sigma` is set |
 
 Report distance storage separately, for example **KITE 1.0 / standard**
 (float64), **KITE 1.0 / offload** (M1, float64 with CPU offloading) or
@@ -1134,6 +1135,28 @@ the same `O(Nm)` cache instead of refitting through sklearn. It avoids
 materializing the exact `N x N` training kernel.
 
 ## JSON configuration and CLI
+
+### KITE 1.1 release
+
+Use Git tag `kite-1.1` and the [versioned JSON template](presets/kite-1.1.json).
+
+```bash
+.venv/bin/python krr_cli.py template --preset kite-1.1 --output run.json
+.venv/bin/python krr_cli.py validate run.json --no-check-paths
+```
+
+The 1.1 template uses the [KITE 1.0 search and memory settings](#kite-10-release).
+Clipping is disabled by default. Enable it for an individual descriptor by adding
+a positive finite `clip_sigma` to its structured configuration, for example
+`"clip_sigma": 10.0` with `"normalization": "standard"`. Omit the field or use
+`null` to disable it. Each CV fold fits the scaler on its training rows and
+applies the cap to both training and validation after standardization. The
+final fit uses the same preprocessing rule for training and prediction.
+Clipping precedes any spatial transform or PCA.
+
+The F4a and F4b benchmark arms used caps of 5 and 10 respectively on ADED blocks
+2–4. Record the capped block IDs and thresholds with the optimizer version when
+reporting a run.
 
 ### KITE 1.0 release
 
