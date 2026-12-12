@@ -4,6 +4,10 @@ Fit exact or Nyström kernel ridge regression to one or more atomistic targets.
 Each descriptor block has its own kernel. A configuration can also combine
 blocks through kernel products.
 
+**Composite-KRR** is the fitting engine. **KITE** (Kernel Improvement through
+Tuning and Expansion) is its [gradient-based optimizer family](docs/reference.md#optimizer-names-for-comparisons).
+Both KITE and Staged Bayes use the same configuration CLI and fitting entry point.
+
 [Full reference](docs/reference.md) · [Search evidence](docs/search-evidence.md) · [Study examples](../experiments/README.md#study-examples)
 
 ## JSON configuration and CLI
@@ -64,10 +68,11 @@ for the full suite. Device-specific coverage depends on the installed backend.
 
 ## Search controls and evidence
 
-The [default staged search](docs/reference.md#search-controls-and-evidence)
-and [KITE 1.1](docs/reference.md#kite-11-release) use different optimization
-protocols. Record the resolved configuration, search budget and source revision.
-For reproductions, retain the original protocol and seeds.
+The plain template uses [Staged Bayes](docs/reference.md#search-controls-and-evidence).
+The [KITE 1.1 preset](docs/reference.md#kite-11-release) starts with exact,
+additive KRR and device-cached float64 PyTorch distances. Record the resolved
+configuration, search budget and source revision. For reproductions, retain
+the original protocol and seeds.
 
 - [G4 and H20](docs/reference.md#g4-convergence-searches) covers convergence,
   screening, distance strategies and evaluation limits.
