@@ -12,14 +12,12 @@ describes splits, preprocessing, search and output.
 ## Where to edit the code
 
 The [engine map](architecture.md) traces a run from configuration through
-evaluation. It links each task to its implementation and explains how to
-preserve historical imports. For a typical change, start with the
-[focused tests](../README.md#where-to-edit-the-code).
+evaluation. It links each task to its implementation. For a typical change,
+start with the [focused tests](../README.md#tests).
 
 When using the engine from a checkout, import `CompositeKRREstimator` or
-`CompositeNystromKRREstimator` from `composite_krr.estimators`. The older
-`search_random` and `nystrom_krr` class paths also resolve for existing callers
-and serialized models.
+`CompositeNystromKRREstimator` from `composite_krr.estimators`. To load a
+model serialized with earlier import paths, use its recorded engine revision.
 
 ## Search controls and evidence
 
@@ -1204,9 +1202,7 @@ the configuration or through the generic study override. See
 [multi-target learning](#multi-target-learning).
 
 Without `--config`, `main.py` reads the `config.json` beside the script. Importing
-`main` does not start a run. Historical benchmark runners still read or hash
-`config.py`. It has no effect on structured fits. The loader never executes
-Python configurations.
+`main` does not start a run. The loader never executes Python configurations.
 
 A small complete configuration is:
 
@@ -1467,11 +1463,9 @@ from composite_krr.config import KRRConfig, run
 execution = run(KRRConfig.load(path))
 ```
 
-Existing callers can still use `run_config.run`.
-
 ## Sweeps and HPC jobs
 
-`saved_model.SavedExactModel` evaluates saved exact-KRR dual coefficients without
+`composite_krr.estimators.saved_model.SavedExactModel` evaluates saved exact-KRR dual coefficients without
 new fitting or hyperparameter search. It rebuilds descriptor and target transforms
 using the original training rows only. Callers must verify input/artifact hashes
 and reproduce the original saved held-out predictions before external evaluation.

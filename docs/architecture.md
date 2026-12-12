@@ -40,18 +40,22 @@ the engine. It shares estimators, fold caches and reporting with other strategie
 | How are candidates proposed and compared? | [Stage schedule](../composite_krr/search/stages.py), [random search](../composite_krr/search/random.py), [Bayesian search](../composite_krr/search/bayesian.py), [trial journal](../composite_krr/search/evidence.py) |
 | How does KITE expand and refine a mixture? | [Loss](../composite_krr/search/kite/objective.py), [gradients](../composite_krr/search/kite/gradients.py), [screening](../composite_krr/search/kite/screening.py), [G4 optimization](../composite_krr/search/kite/optimization.py), [local refinement](../composite_krr/search/kite/refinement.py) |
 
-## Keep compatibility at the boundary
+## Imports and tests
 
 Run Staged Bayes and KITE through [main.py](../main.py) with a versioned
-configuration. Use package imports inside the engine. The remaining root
-modules support workspace callers, historical model loading and direct
-checks. Edit the owning package implementation and point mocks at the module
-that uses the symbol. The [standalone descriptor reader](../descriptor_storage.py)
-is loaded directly and verified by hash by external tools. Package code
-accesses it through [data/storage.py](../composite_krr/data/storage.py).
+configuration. Both commands at the repository root use the same package
+as Python callers. The [descriptor reader](../composite_krr/data/storage.py)
+also loads directly from a file for bank verification. Its exact bytes are
+pinned in study configurations.
 
-Mirror the package path in [tests/](../tests/), for example
-`tests.search.kite.test_g4`. Keep the six root test scripts callable by path.
-Run `.venv/bin/python -m unittest discover -v` from the checkout so both sets
-are discovered. The [compatibility checks](../tests/test_compatibility.py)
-cover historical imports, serialization and solver startup.
+Mirror the package path in [tests/](../tests/) and point mocks at the module
+that uses the symbol. From the checkout, run a focused test module with
+`.venv/bin/python -m unittest tests.search.kite.test_g4` or discover the
+full suite with `.venv/bin/python -m unittest discover -v`. The
+[package tests](../tests/test_package.py) check isolated imports and solver
+startup. For the Newton CUDA check, use `python -m tests.cv.test_cv_equivalence`
+on the allocated GPU. Unittest discovery exercises the CPU version.
+
+For old imports, Python settings files or pickles that name root modules,
+use the run's recorded source revision. The last checkout before the root
+cleanup was `a8d6874`.

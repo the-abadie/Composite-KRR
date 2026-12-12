@@ -31,13 +31,14 @@ class SavedModelTests(unittest.TestCase):
         """)
         subprocess.run([sys.executable, "-c", script], cwd=ROOT, check=True)
 
-    def test_historical_estimator_names_in_pickles(self):
-        for module, cls in [("search_random", CompositeKRREstimator),
-                            ("nystrom_krr", CompositeNystromKRREstimator)]:
-            with self.subTest(module=module):
-                # Protocol 0 GLOBAL, as written when these modules owned the classes.
-                reference = f"c{module}\n{cls.__name__}\n.".encode("ascii")
-                self.assertIs(pickle.loads(reference), cls)
+    def test_fitted_estimators_keep_predictions_after_pickle_round_trip(self):
+        x = np.empty((8, 1), dtype=object)
+        x[:, 0] = list(np.arange(8.0).reshape(-1, 1))
+        for cls in (CompositeKRREstimator, CompositeNystromKRREstimator):
+            with self.subTest(estimator=cls.__name__):
+                estimator = cls(compute_dtype="float64").fit(x[:6], np.arange(6.0))
+                restored = pickle.loads(pickle.dumps(estimator))
+                np.testing.assert_allclose(restored.predict(x[6:]), estimator.predict(x[6:]))
 
     def test_coefficients_reproduce_model_with_products_and_training_transforms(self):
         rng = np.random.default_rng(42)

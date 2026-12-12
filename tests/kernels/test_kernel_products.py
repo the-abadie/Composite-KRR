@@ -17,13 +17,18 @@ from sklearn.metrics.pairwise import pairwise_kernels
 from sklearn.model_selection import KFold, cross_val_score
 from sklearn.preprocessing import StandardScaler
 
-from cached_scoring import resolve_candidate_hyperparameter_arrays, score_candidates_from_cache
-from kernel_cache import build_distance_cache, composite_kernel_from_distances
+from composite_krr.config import KRRConfig, template
+from composite_krr.cv.cache import build_distance_cache
+from composite_krr.cv.nystrom_cache import build_nystrom_distance_cache
+from composite_krr.cv.prediction import composite_kernel_from_distances
+from composite_krr.cv.scoring import (
+    resolve_candidate_hyperparameter_arrays,
+    score_candidates_from_cache,
+)
+from composite_krr.estimators import CompositeKRREstimator, CompositeNystromKRREstimator
 from composite_krr.kernels.mixing import resolve_kernel_products
-from nystrom_cache import build_nystrom_distance_cache
-from nystrom_krr import CompositeNystromKRREstimator
-from run_config import KRRConfig, template
-from search_random import CompositeKRREstimator, staged_random_search_cv
+from composite_krr.search.orchestration import staged_random_search_cv
+from tests import ROOT
 
 TORCH_AVAILABLE = importlib.util.find_spec("torch") is not None
 
@@ -219,7 +224,6 @@ class ProductKernelTests(unittest.TestCase):
         assert_allclose(result.best_estimator_.predict(self.X[:, 1:]), expected, atol=1e-12)
 
     def test_cli_saves_product_model_for_each_backend(self):
-        root = Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp)
             for index in range(2):
@@ -238,7 +242,7 @@ class ProductKernelTests(unittest.TestCase):
                         KRR_DISTANCE_CACHE_N_JOBS=1)
                     config = work / "run.json"
                     config.write_text(json.dumps(values))
-                    completed = subprocess.run([sys.executable, str(root / "krr_cli.py"), "run", str(config)],
+                    completed = subprocess.run([sys.executable, str(ROOT / "krr_cli.py"), "run", str(config)],
                         capture_output=True, text=True,
                         env={**os.environ, "MPLBACKEND": "Agg", "OPENBLAS_NUM_THREADS": "1"})
                     self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
@@ -249,11 +253,19 @@ class ProductKernelTests(unittest.TestCase):
 
     @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is optional")
     def test_packed_device_cache_preserves_bandwidths_and_scores(self):
-        import torch
         from unittest.mock import patch
-        from composite_krr.bandwidth import _gamma_centers_from_distance_cache
-        from composite_krr.packed_distances import PackedDistances, pack_distances
-        from pytorch_backend import distance_cache_to_pytorch, score_candidates_from_cache_pytorch
+
+        import torch
+
+        from composite_krr.backends.packed_distances import (
+            PackedDistances,
+            pack_distances,
+        )
+        from composite_krr.backends.torch_cache import distance_cache_to_pytorch
+        from composite_krr.backends.torch_scoring import (
+            score_candidates_from_cache_pytorch,
+        )
+        from composite_krr.kernels.bandwidth import _gamma_centers_from_distance_cache
 
         for device in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []):
             asymmetric = torch.eye(7, device=device)
@@ -262,7 +274,7 @@ class ProductKernelTests(unittest.TestCase):
             kwargs = dict(names=list("abcd"), kernel_types=self.types, kernel_products=self.products,
                           normalizations=["standard"] * 4, distance_backend="pytorch", pytorch_device=device)
             reference = build_distance_cache(self.X, self.y, self.cv, **kwargs)
-            with patch("composite_krr.packed_distances.pack_distances",
+            with patch("composite_krr.backends.packed_distances.pack_distances",
                        side_effect=lambda matrix: pack_distances(matrix, panel_size=3)):
                 packed = build_distance_cache(self.X, self.y, self.cv, storage="device_packed", **kwargs)
             self.assertLess(packed.nbytes, reference.nbytes)
@@ -280,10 +292,17 @@ class ProductKernelTests(unittest.TestCase):
 
     @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is optional")
     def test_additive_packed_kernel_expands_only_the_sum(self):
-        import torch
         from unittest.mock import patch
-        from composite_krr.packed_distances import PackedDistances, pack_distances
-        from pytorch_backend import composite_kernel_from_distances_pytorch as assemble
+
+        import torch
+
+        from composite_krr.backends.packed_distances import (
+            PackedDistances,
+            pack_distances,
+        )
+        from composite_krr.backends.torch_prediction import (
+            composite_kernel_from_distances_pytorch as assemble,
+        )
 
         for device in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []):
             for dtype in [torch.float32, torch.float64]:
@@ -308,7 +327,10 @@ class ProductKernelTests(unittest.TestCase):
     @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is optional")
     def test_cuda_laplacian_slab_tail_matches_dense(self):
         import torch
-        from pytorch_backend import pairwise_self_lp_distance_pytorch
+
+        from composite_krr.backends.torch_distances import (
+            pairwise_self_lp_distance_pytorch,
+        )
 
         if not torch.cuda.is_available():
             self.skipTest("CUDA required for tiled self distances")
@@ -321,10 +343,12 @@ class ProductKernelTests(unittest.TestCase):
 
     @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is optional")
     def test_zero_additive_weight_still_contributes_to_products(self):
-        import torch
         from unittest.mock import patch
-        from class_CompositeKRR import KernelComponent
-        import torch_exact_krr as exact
+
+        import torch
+
+        from composite_krr.backends import torch_solver as exact
+        from composite_krr.backends.numpy_solver import KernelComponent
         blocks = [torch.as_tensor(b) for b in self.blocks[:2]]
         cs = [KernelComponent('a', .1, 0., 'rbf'), KernelComponent('b', .2, 1., 'laplacian')]
         with patch.object(exact, '_kernel_component_torch', wraps=exact._kernel_component_torch) as base:
@@ -341,8 +365,9 @@ class ProductKernelTests(unittest.TestCase):
     @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is optional")
     def test_torch_training_gram_matches_dense_products(self):
         import torch
-        from class_CompositeKRR import KernelComponent
-        from torch_exact_krr import _training_kernel_torch
+
+        from composite_krr.backends.numpy_solver import KernelComponent
+        from composite_krr.backends.torch_solver import _training_kernel_torch
 
         rng = np.random.default_rng(12)
         blocks = [rng.normal(size=(515, width)) for width in (7, 2, 4, 5)]
@@ -363,7 +388,11 @@ class ProductKernelTests(unittest.TestCase):
     @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is optional and is not installed")
     def test_host_distance_blocks_keep_batched_product_scores(self):
         import torch
-        from pytorch_backend import distance_cache_to_pytorch, score_candidates_from_cache_pytorch
+
+        from composite_krr.backends.torch_cache import distance_cache_to_pytorch
+        from composite_krr.backends.torch_scoring import (
+            score_candidates_from_cache_pytorch,
+        )
 
         for device in ["cpu"] + (["cuda"] if torch.cuda.is_available() else []):
             scores = []
@@ -387,7 +416,10 @@ class ProductKernelTests(unittest.TestCase):
     @unittest.skipUnless(TORCH_AVAILABLE, "PyTorch is optional and is not installed")
     def test_torch_predictions_and_candidate_batches_match_numpy(self):
         import torch
-        from pytorch_backend import composite_kernel_from_distances_pytorch
+
+        from composite_krr.backends.torch_prediction import (
+            composite_kernel_from_distances_pytorch,
+        )
         devices = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
         for device in devices:
             for kind in ("exact", "nystrom"):

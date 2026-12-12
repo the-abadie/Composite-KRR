@@ -43,14 +43,14 @@ resources and finalization.
 
 ## Where to edit the code
 
-Start with the [engine map](docs/architecture.md) for module ownership, call
-order and compatibility paths. New engine code belongs in [composite_krr/](composite_krr/).
+Start with the [engine map](docs/architecture.md) for module ownership and the
+order of a fit. Import engine code from [composite_krr/](composite_krr/).
 
 | Change | Start here | Focused test |
 |---|---|---|
 | Configuration and runs | [schema](composite_krr/config/schema.py), [runner](composite_krr/runner.py) | [configuration](tests/config/test_run_config.py) |
 | Fitting and prediction | [estimators](composite_krr/estimators/), [backends](composite_krr/backends/) | [saved models](tests/estimators/test_saved_model.py) |
-| Kernel combinations | [products and weights](composite_krr/kernels/mixing.py) | [products](test_kernel_products.py) |
+| Kernel combinations | [products and weights](composite_krr/kernels/mixing.py) | [products](tests/kernels/test_kernel_products.py) |
 | Search and fold scoring | [stages](composite_krr/search/stages.py), [scoring](composite_krr/cv/scoring.py) | [recentered search](tests/search/test_recentered_search.py) |
 | KITE and H20 | [optimization](composite_krr/search/kite/optimization.py), [metrics](composite_krr/kernels/metrics.py) | [G4](tests/search/kite/test_g4.py) |
 | Alignment and diagnostics | [alignment](composite_krr/reporting/alignment.py) | [alignment](tests/reporting/test_kernel_alignment.py) |
@@ -62,9 +62,8 @@ order and compatibility paths. New engine code belongs in [composite_krr/](compo
 ```
 
 Run `.venv/bin/python -m unittest discover -v` from this directory for the full
-suite. Mirror the package path under [tests/](tests/) for new tests. Six test
-scripts stay at the root because cluster profiles or experiment tools call them
-directly. Device-specific coverage depends on the installed backend.
+suite. Tests mirror the package under [tests/](tests/). Device-specific
+coverage depends on the installed backend.
 
 ## Search controls and evidence
 

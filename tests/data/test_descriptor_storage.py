@@ -6,10 +6,13 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from class_CompositeDescriptor import CompositeDescriptor
-from descriptor_storage import ArchivePartCache, ShardedDescriptorArray, load_manifest
-from run_artifacts import array_record
-from run_config import KRRConfig, run
+from composite_krr.config import KRRConfig, run
+from composite_krr.data.storage import (
+    ArchivePartCache,
+    ShardedDescriptorArray,
+    load_manifest,
+)
+from composite_krr.reporting.artifacts import array_record
 
 
 def shard_fixture(root):

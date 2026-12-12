@@ -1,8 +1,8 @@
 """Fixed-point arithmetic gate for packed, streamed and tiled CV on one device."""
-from functools import partial
-from unittest.mock import patch
 import importlib.util
 import unittest
+from functools import partial
+from unittest.mock import patch
 
 import numpy as np
 from scipy.spatial.distance import cdist
@@ -11,11 +11,15 @@ from sklearn.preprocessing import StandardScaler
 
 def check_equivalence(device):
     import torch
-    from composite_krr.cv_memory import using, slabs, validation_host
-    from composite_krr.packed_distances import direct_packed, pack_distances
-    from g1 import evaluate
+
+    from composite_krr.backends.packed_distances import direct_packed, pack_distances
+    from composite_krr.backends.torch_cache import (
+        TorchDistanceCache,
+        TorchFoldDistanceCache,
+    )
+    from composite_krr.cv.memory import slabs, using, validation_host
+    from composite_krr.search.kite.objective import evaluate
     from composite_krr.search.kite.refinement import deferred_gradient
-    from pytorch_backend import TorchDistanceCache, TorchFoldDistanceCache
 
     n = 537
     rng = np.random.default_rng(91)

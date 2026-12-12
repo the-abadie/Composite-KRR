@@ -56,10 +56,10 @@ class GroupedDescriptorGatherTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             descriptors, reference, cache = self.setup_descriptors(Path(temporary))
             rows = np.array([17, 0, 8, 17, 6, 1, 12, 4, 10])
-            with patch("descriptor_storage.np.load", wraps=np.load) as opened:
+            with patch("composite_krr.data.storage.np.load", wraps=np.load) as opened:
                 previous = [descriptor.values[rows] for descriptor in descriptors.blocks]
             self.assertEqual(opened.call_count, 15)  # Previous independent-block traversal.
-            with patch("descriptor_storage.np.load", wraps=np.load) as opened:
+            with patch("composite_krr.data.storage.np.load", wraps=np.load) as opened:
                 result = descriptor_blocks_to_sample_matrix(descriptors, rows)
             self.assertEqual(opened.call_count, 6)  # 3 touched parts × 2 distinct manifests.
             archives = [Path(call.args[0]).name for call in opened.call_args_list]

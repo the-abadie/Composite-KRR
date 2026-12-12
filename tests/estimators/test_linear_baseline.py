@@ -10,11 +10,12 @@ from sklearn.linear_model import LinearRegression
 from sklearn.model_selection import KFold, cross_val_score
 from sklearn.preprocessing import StandardScaler
 
-from cached_scoring import score_estimator_params_from_cache
-from config_schema import RunConfig
-from kernel_cache import build_distance_cache
-from run_config import template
-from search_random import CompositeKRREstimator, staged_random_search_cv
+from composite_krr.config import template
+from composite_krr.config.schema import RunConfig
+from composite_krr.cv.cache import build_distance_cache
+from composite_krr.cv.scoring import score_estimator_params_from_cache
+from composite_krr.estimators import CompositeKRREstimator
+from composite_krr.search.orchestration import staged_random_search_cv
 
 
 class LinearBaselineTests(unittest.TestCase):

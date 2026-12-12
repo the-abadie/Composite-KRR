@@ -10,13 +10,16 @@ from sklearn.compose import TransformedTargetRegressor
 from sklearn.model_selection import KFold, cross_val_score
 from sklearn.preprocessing import StandardScaler
 
-from cached_scoring import score_estimator_params_from_cache
-from estimator_factory import make_composite_krr_regressor
-from postprocess import regression_error_summary, validation_error_from_score
-from run_config import KRRConfig, run
-from search_random import _maybe_build_distance_cache
-from nystrom_cache import build_nystrom_distance_cache
+from composite_krr.config import KRRConfig, run
+from composite_krr.cv.nystrom_cache import build_nystrom_distance_cache
+from composite_krr.cv.scoring import score_estimator_params_from_cache
 from composite_krr.cv.target_scoring import make_target_scorer
+from composite_krr.estimators.factory import make_composite_krr_regressor
+from composite_krr.reporting.metrics import (
+    regression_error_summary,
+    validation_error_from_score,
+)
+from composite_krr.search.cache import _maybe_build_distance_cache
 
 
 class TargetScoringTests(unittest.TestCase):
