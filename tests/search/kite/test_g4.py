@@ -608,10 +608,10 @@ class G4Tests(unittest.TestCase):
             local.slsqp.assert_called_once_with(local.best_x if steps else start)
 
     def test_log_levels_preserve_search_and_scores(self):
+        import re
         from contextlib import redirect_stderr
         from io import StringIO
 
-        from sweep_main import collect_metrics_from_log
         with TemporaryDirectory() as directory:
             root = Path(directory)
             x = np.random.default_rng(2).normal(size=(45, 3))
@@ -643,8 +643,10 @@ class G4Tests(unittest.TestCase):
                 for message in ('Preprocessing fold=', 'Distance cache memory budget:', 'RUNTIME BREAKDOWN'):
                     self.assertEqual(message in log, level == 2)
                 metrics = json.loads((out/'run_metrics.json').read_text())
-                np.testing.assert_allclose(collect_metrics_from_log(out/'run.log'),
-                                           [metrics['mae'], metrics['rmse']], rtol=1e-5)
+                for name in ('mae', 'rmse'):
+                    match = re.search(rf'Held-out test {name.upper()}\s*:\s*(\S+)', log)
+                    self.assertIsNotNone(match, name)
+                    np.testing.assert_allclose(float(match[1]), metrics[name], rtol=1e-5)
             self.assertEqual(*trials)
 
     def test_search(self):

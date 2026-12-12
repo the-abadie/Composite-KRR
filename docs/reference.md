@@ -260,7 +260,7 @@ The Python API compares the unweighted kernel terms of a fitted exact or
 Nyström estimator (also accepted inside a fitted `TransformedTargetRegressor`):
 
 ```python
-from kernel_alignment import analyze_kernel_alignment, centered_kernel_alignment
+from composite_krr.reporting.alignment import analyze_kernel_alignment, centered_kernel_alignment
 
 report = analyze_kernel_alignment(
     fitted_estimator, X_train_val, sample_indices=global_training_indices,
@@ -1204,8 +1204,9 @@ the configuration or through the generic study override. See
 [multi-target learning](#multi-target-learning).
 
 Without `--config`, `main.py` reads the `config.json` beside the script. Importing
-`main` does not start a run. `config.py` is retained only as historical reference;
-editing it has no effect. Python configurations are never executed by the loader.
+`main` does not start a run. Historical benchmark runners still read or hash
+`config.py`. It has no effect on structured fits. The loader never executes
+Python configurations.
 
 A small complete configuration is:
 
@@ -1494,16 +1495,7 @@ the compute backend and worker counts explicitly in the JSON: requesting a GPU
 or CPUs in Slurm does not change `execution.backend`, `execution.n_jobs`, or
 `execution.distance_cache.n_jobs`.
 
-The retained local conveniences also generate independent configs:
-
-- `sweep_main.py`: edit `N_TRAINS`, `SEEDS`, `TARGETS`, and optional `OUTPUT_ROOT`.
-  Run with `.venv/bin/python sweep_main.py`. `DRY_RUN = True` writes configs and
-  prints commands without fitting. Files live in `CONFIG_OUTPUT_DIR`; local
-  summary metrics go to `RESULTS_CSV`.
-- `run_n_train_sweep.sh`: edit `N_TRAINS`; `RUN_AFTER_UPDATE=0` generates configs
-  without fitting. Override `CONFIG_FILE`, `CONFIG_OUTPUT_DIR`, or `KRR_PYTHON`
-  through environment variables as needed.
-
-Neither helper edits the base config. Saved predictions and local CSV summaries
-are not authoritative research records: completed studies must still use the
-reporting workflow under `reports/`.
+For a sweep, define the matrix and per-run overrides in
+[experiments](../../experiments/docs/reference.md#packed-jobs-arrays-and-krr-sweeps).
+Use a distinct output directory for each run. Finalize completed studies
+through the [reporting workflow](../../reports/README.md#source-of-truth).

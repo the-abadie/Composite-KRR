@@ -14,7 +14,7 @@ def check_equivalence(device):
     from composite_krr.cv_memory import using, slabs, validation_host
     from composite_krr.packed_distances import direct_packed, pack_distances
     from g1 import evaluate
-    from g4 import deferred_gradient
+    from composite_krr.search.kite.refinement import deferred_gradient
     from pytorch_backend import TorchDistanceCache, TorchFoldDistanceCache
 
     n = 537

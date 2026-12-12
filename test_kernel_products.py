@@ -19,7 +19,7 @@ from sklearn.preprocessing import StandardScaler
 
 from cached_scoring import resolve_candidate_hyperparameter_arrays, score_candidates_from_cache
 from kernel_cache import build_distance_cache, composite_kernel_from_distances
-from kernel_mixing import resolve_kernel_products
+from composite_krr.kernels.mixing import resolve_kernel_products
 from nystrom_cache import build_nystrom_distance_cache
 from nystrom_krr import CompositeNystromKRREstimator
 from run_config import KRRConfig, template
@@ -199,7 +199,7 @@ class ProductKernelTests(unittest.TestCase):
         self.assertIn("kernel_weight_logit_1", result.bayesian_stage.study.best_trial.params)
 
     def test_descriptor_ablation_keeps_only_surviving_products(self):
-        from kernel_contributions import _fit_component_subset
+        from composite_krr.reporting.contributions import _fit_component_subset
 
         result = _fit_component_subset([1, 2, 3], label="test drop descriptor 0", X=self.X, y=self.y,
             component_names=["a", "b", "c", "d"], kernel_types=self.types,

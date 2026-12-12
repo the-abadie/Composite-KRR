@@ -1,6 +1,0 @@
-"""Compatibility alias for composite_krr.kernels.families."""
-import sys
-
-from composite_krr.kernels import families as _implementation
-
-sys.modules[__name__] = _implementation

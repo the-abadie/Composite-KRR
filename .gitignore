@@ -1,4 +1,6 @@
 __pycache__
+.pytest_cache/
+.ruff_cache/
 .DS_Store
 .venv
 depr
@@ -7,6 +9,4 @@ sample
 atomistic_test_suite
 descriptor_generation
 
-sweep_configs/
-sweep_results.csv
 output/

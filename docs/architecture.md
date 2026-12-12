@@ -42,10 +42,11 @@ the engine. It shares estimators, fold caches and reporting with other strategie
 
 ## Keep compatibility at the boundary
 
-Use package imports inside the engine. The small modules at the checkout root
-and older package paths forward existing imports and allow historical pickles
-to resolve their classes. Edit the owning implementation and point mocks at
-the module that uses the symbol. The [standalone descriptor reader](../descriptor_storage.py)
+Run Staged Bayes and KITE through [main.py](../main.py) with a versioned
+configuration. Use package imports inside the engine. The remaining root
+modules support workspace callers, historical model loading and direct
+checks. Edit the owning package implementation and point mocks at the module
+that uses the symbol. The [standalone descriptor reader](../descriptor_storage.py)
 is loaded directly and verified by hash by external tools. Package code
 accesses it through [data/storage.py](../composite_krr/data/storage.py).
 

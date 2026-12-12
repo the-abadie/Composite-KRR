@@ -16,7 +16,7 @@ from postprocess import regression_error_summary, validation_error_from_score
 from run_config import KRRConfig, run
 from search_random import _maybe_build_distance_cache
 from nystrom_cache import build_nystrom_distance_cache
-from target_scoring import make_target_scorer
+from composite_krr.cv.target_scoring import make_target_scorer
 
 
 class TargetScoringTests(unittest.TestCase):
