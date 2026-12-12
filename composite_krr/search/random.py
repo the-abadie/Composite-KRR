@@ -16,11 +16,10 @@ from composite_krr.cv.scoring import (
 from composite_krr.reporting.history import (
     attach_random_search_history,
 )
+from composite_krr.search.cache import _cache_distance_dtype
 from composite_krr.search.evidence import describe_distribution
 
 logger = logging.getLogger("search")
-
-from composite_krr.search.cache import _cache_distance_dtype
 
 
 class CachedRandomSearchCV:

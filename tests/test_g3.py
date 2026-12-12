@@ -29,7 +29,7 @@ class G3Tests(unittest.TestCase):
         # Both proposed scales improve, but only the better one should enter.
         for mode in ("b2", "b3"):
             events = []
-            with patch("g1.evaluate", return_value=(None, 1., np.zeros(4))), \
+            with patch("composite_krr.search.kite.objective.evaluate", return_value=(None, 1., np.zeros(4))), \
                  patch("g3._gamma_centers_from_distance_cache", return_value=[1.]), \
                  patch("g3._groups", return_value=[("l2", ["power:2.0", "matern32"])]), \
                  patch("g3.slopes", side_effect=lambda s,i,c,v,b: [-g for f,g in c]):
@@ -53,7 +53,7 @@ class G3Tests(unittest.TestCase):
                       gammas=[1.]*3, kernel_weights=[1/3]*3)
         for mode, limit in ((None,3), ("s1",5)):
             extras = {(i,"l1"):base for i in range(3)}
-            with patch("g1.evaluate", return_value=(None, 1., np.zeros(7))), \
+            with patch("composite_krr.search.kite.objective.evaluate", return_value=(None, 1., np.zeros(7))), \
                  patch("g3._gamma_centers_from_distance_cache", return_value=[1.]*6), \
                  patch("g3._groups", return_value=[("l1", ["laplacian"])]), \
                  patch("g3._stream_alternate", return_value=(1., [-1.])):
@@ -72,7 +72,7 @@ class G3Tests(unittest.TestCase):
                       gammas=[.1]*16, kernel_weights=[(1-5e-13)/15]*15 + [5e-13])
         events, diag = [], {}
         with using(["active_set"]), patch("g3.set_resident") as resident, \
-                patch("g1.evaluate", return_value=(None, 1., np.zeros(31))), \
+                patch("composite_krr.search.kite.objective.evaluate", return_value=(None, 1., np.zeros(31))), \
                 patch("g3._gamma_centers_from_distance_cache", return_value=[.1]*4), \
                 patch("g3._stream_alternate", return_value=(.1, [1.])), \
                 patch("g3.slopes", return_value=[-1.]):
@@ -99,7 +99,7 @@ class G3Tests(unittest.TestCase):
                       kernel_types=["rbf", "laplacian", "rbf", "laplacian"],
                       gammas=[.1]*4, kernel_weights=[.4, 0., 5e-13, .6-5e-13])
         with using(["active_set"]), patch("g3.set_resident") as resident, \
-                patch("g1.evaluate", return_value=(None, 1., np.zeros(5))), \
+                patch("composite_krr.search.kite.objective.evaluate", return_value=(None, 1., np.zeros(5))), \
                 patch("g3._gamma_centers_from_distance_cache", return_value=[.1]*2):
             mix, _, _ = expand(base, extras, params, "", [[.01, 1.]]*2, None,
                                lambda: True, [], 1, None)
@@ -117,7 +117,7 @@ class G3Tests(unittest.TestCase):
                       regressor__kernel_types=["rbf", "laplacian", "matern32", "matern52"],
                       regressor__gammas=[.1, .2, .3, .4],
                       regressor__kernel_weights=[0., 1e-12, 5e-13, 1-1.5e-12])
-        for arm, module in (("g3", "g1"), ("g4h20", "g4")):
+        for arm, module in (("g3", "composite_krr.search.kite.multistart"), ("g4h20", "composite_krr.search.kite.optimization")):
             stage = SimpleNamespace(stage_name=arm, best_score_=-.1, best_params_=winner)
             clock = SimpleNamespace(arm=arm, start=lambda cache: None, finish=lambda journal: None)
             with TemporaryDirectory() as out, patch(module+".optimize", return_value=stage):
@@ -237,7 +237,7 @@ class G3Tests(unittest.TestCase):
         clock = SimpleNamespace(arm="g3", budget=1.5, started=0.,
                                 start=lambda cache: None, finish=lambda journal: None)
         ticks = count()
-        with TemporaryDirectory() as out, patch("g1.perf_counter", side_effect=lambda: next(ticks)/1000):
+        with TemporaryDirectory() as out, patch("composite_krr.search.kite.multistart.perf_counter", side_effect=lambda: next(ticks)/1000):
             fit = staged_random_search_cv(estimator, case.X, case.y, search_clock=clock,
                                           search_output_dir=out, **opts)
             events = list(map(json.loads, (Path(out)/"search_history.jsonl").read_text().splitlines()))
@@ -272,7 +272,7 @@ class G3Tests(unittest.TestCase):
         clock = SimpleNamespace(arm="g3", budget=1.5, started=0.,
                                 start=lambda cache: None, finish=lambda journal: None)
         ticks = count()
-        with TemporaryDirectory() as out, patch("g1.perf_counter", side_effect=lambda: next(ticks)/1000):
+        with TemporaryDirectory() as out, patch("composite_krr.search.kite.multistart.perf_counter", side_effect=lambda: next(ticks)/1000):
             fit = staged_random_search_cv(est, case.X, case.y, search_clock=clock,
                                           search_output_dir=out, **opts)
             events = list(map(json.loads, (Path(out)/"search_history.jsonl").read_text().splitlines()))

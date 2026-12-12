@@ -275,10 +275,10 @@ def staged_random_search_cv(
             if search_clock.arm != "control":
                 optimizer_options = {}
                 if search_clock.arm.startswith("g4"):
-                    from g4 import optimize
+                    from composite_krr.search.kite.optimization import optimize
                     optimizer_options["gamma_centers"] = gamma_centers
                 else:
-                    from g1 import optimize
+                    from composite_krr.search.kite.multistart import optimize
                 start = stage_clock()
                 # Transfer ownership so superseded GPU distances can be released during G2.
                 pending_cache = [scoring_distance_cache]
@@ -293,7 +293,7 @@ def staged_random_search_cv(
                            (start, stage_clock(), f"Training: {stage.stage_name} search")]
                 final_params = stage.best_params_
                 if search_clock.arm == "g3" or search_clock.arm.startswith("g4"):
-                    from g3 import prune_mixture
+                    from composite_krr.search.kite.screening import prune_mixture
                     final_params = prune_mixture(final_params, prefix)
                 return _finish_search(stage, estimator, X, y, final_params, refit,
                                       cached_scoring_backend, stage_clock, timings, journal,

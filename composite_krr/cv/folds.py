@@ -1,4 +1,5 @@
 """Fit each fold on its training rows and construct exact distance blocks."""
+import logging
 from dataclasses import dataclass
 from time import perf_counter
 
@@ -6,7 +7,7 @@ import numpy as np
 from numpy.typing import NDArray
 from sklearn.pipeline import Pipeline
 
-from composite_krr.cv.resources import array_nbytes, logger, normalize_distance_backend
+from composite_krr.cv.resources import array_nbytes, normalize_distance_backend
 from composite_krr.cv.targets import fit_target_transformer
 from composite_krr.data.preprocessing import (
     BoundedYeoJohnsonTransformer,
@@ -27,6 +28,8 @@ from composite_krr.kernels.functions import (
     pairwise_self_lp_distance_pytorch,
 )
 from composite_krr.kernels.metrics import FeatureMap, metric_of
+
+logger = logging.getLogger("kernel-cache")
 
 
 @dataclass(frozen=True)

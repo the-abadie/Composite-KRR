@@ -70,7 +70,7 @@ class G2Tests(unittest.TestCase):
         from itertools import count
         ticks = count()
         clock.started = 0.
-        with TemporaryDirectory() as out, patch("g1.perf_counter", side_effect=lambda: next(ticks)/1000):
+        with TemporaryDirectory() as out, patch("composite_krr.search.kite.multistart.perf_counter", side_effect=lambda: next(ticks)/1000):
             fit = staged_random_search_cv(estimator, case.X, case.y, search_clock=clock,
                                           search_output_dir=out, **opts)
             events = list(map(json.loads, (Path(out)/"search_history.jsonl").read_text().splitlines()))

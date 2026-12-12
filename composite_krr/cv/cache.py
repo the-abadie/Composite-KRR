@@ -1,3 +1,4 @@
+import logging
 
 import numpy as np
 from joblib import Parallel, delayed
@@ -12,7 +13,6 @@ from composite_krr.cv.folds import (
 from composite_krr.cv.resources import (
     available_memory_bytes,
     estimate_distance_cache_nbytes,
-    logger,
     normalize_distance_backend,
     pytorch_device_for_fold,
     resolve_cache_n_jobs,
@@ -30,6 +30,8 @@ from composite_krr.kernels.functions import (
     distance_spec_for_kernel,
 )
 from composite_krr.kernels.mixing import resolve_kernel_products
+
+logger = logging.getLogger("kernel-cache")
 
 
 def _constant_block(block):

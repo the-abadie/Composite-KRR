@@ -54,7 +54,7 @@ def fit_search(spec, estimator, X_train_val, y_train_val, cv, scoring, stage_clo
     kernel_types = [d.kernel for d in spec.descriptors]
     search_clock = None
     if spec.search.paired_optimizer:
-        from g1 import SearchClock
+        from composite_krr.search.kite.budget import SearchClock
         search_clock = SearchClock(spec)
     return staged_random_search_cv(
         estimator,

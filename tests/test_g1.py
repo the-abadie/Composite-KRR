@@ -71,7 +71,7 @@ class G1Tests(unittest.TestCase):
                 p = np.r_[np.log([.02, .12, .26, .7]), 0., 1., 1e-16]
                 profile = SearchProfile(d.device)
                 with patch('composite_krr.backends.torch_prediction.radial_torch', wraps=radial_torch) as build, \
-                     patch('g1._log_derivative', side_effect=AssertionError):
+                     patch('composite_krr.search.kite.gradients._log_derivative', side_effect=AssertionError):
                     _, loss, grad = evaluate(cache, p, profile=profile)
                     self.assertEqual([c.args[2] for c in build.call_args_list],
                                      ['rbf', 'rbf']*2)

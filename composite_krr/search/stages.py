@@ -10,11 +10,6 @@ from composite_krr.kernels.bandwidth import (
 )
 from composite_krr.reporting.logging_utils import time_dif
 from composite_krr.search.bayesian import fit_bayesian_search
-
-time_log = logging.getLogger("timing")
-
-logger = logging.getLogger("search")
-
 from composite_krr.search.parameters import (
     _branch_seed,
     _clone_with_params,
@@ -30,6 +25,9 @@ from composite_krr.search.sampling import (
     _uniform_weights,
     make_param_distributions,
 )
+
+time_log = logging.getLogger("timing")
+logger = logging.getLogger("search")
 
 
 def _fit_random_stages(
@@ -248,7 +246,9 @@ def _fit_bayesian_rounds(
             for trial in trials:
                 if trial.user_attrs.get('reused_observation') or trial.value is None:
                     continue
-                from composite_krr.search.bayesian_trials import _params_from_bayesian_trial
+                from composite_krr.search.bayesian_trials import (
+                    _params_from_bayesian_trial,
+                )
                 observations.append(dict(
                     params=_params_from_bayesian_trial(trial.params,n_components=n_components,
                                                        n_terms=len(center['kernel_weights'])),

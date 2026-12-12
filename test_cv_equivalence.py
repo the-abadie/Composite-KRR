@@ -30,7 +30,10 @@ def check_equivalence(device):
               for ridge, weights in [(.03, [.4, .6, 0.]), (.001, [.4, .5, .1])]]
 
     def measure(options):
-        with using(options), patch('g1.slabs', partial(slabs, elements=23*n)):
+        tiled = partial(slabs, elements=23*n)
+        with (using(options),
+              patch('composite_krr.search.kite.objective.slabs', tiled),
+              patch('composite_krr.search.kite.gradients.slabs', tiled)):
             if 'tiled' in options:
                 train = [direct_packed(x[:n], p=p, squared=p == 2, block_size=256,
                                        dtype='float64', device=device) for p in (2, 1)]

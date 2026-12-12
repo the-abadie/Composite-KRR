@@ -11,12 +11,10 @@ from composite_krr.reporting.history import (
 )
 from composite_krr.reporting.logging_utils import time_dif
 from composite_krr.search.bayesian import BayesianSearchResult
+from composite_krr.search.cache import _release_cached_scoring_memory
 
 time_log = logging.getLogger("timing")
-
 logger = logging.getLogger("search")
-
-from composite_krr.search.cache import _release_cached_scoring_memory
 
 
 @dataclass(frozen=True)

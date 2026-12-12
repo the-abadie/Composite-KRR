@@ -9,15 +9,14 @@ from composite_krr.cv.scoring import (
     resolve_candidate_hyperparameter_arrays,
     score_candidates_from_cache,
 )
-from composite_krr.search.cache import _cache_distance_dtype
-from composite_krr.search.parameters import _clone_with_params
-
-logger = logging.getLogger("search")
-
 from composite_krr.search.bayesian_trials import (
     _prefix_params,
     _suggest_bayesian_params,
 )
+from composite_krr.search.cache import _cache_distance_dtype
+from composite_krr.search.parameters import _clone_with_params
+
+logger = logging.getLogger("search")
 
 
 def _optimize_bayesian_search_batched(

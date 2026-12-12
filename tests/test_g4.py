@@ -26,7 +26,7 @@ class G4Tests(unittest.TestCase):
             local.value(point)
             self.assertEqual(local.last[-1] == 0., enabled)
             self.assertEqual(local.last[-2:].sum(), 1.)
-            with patch('g4.deferred_gradient', return_value=np.array([0., 0., 0., 0., -1.])):
+            with patch('composite_krr.search.kite.refinement.deferred_gradient', return_value=np.array([0., 0., 0., 0., -1.])):
                 self.assertEqual(local.jac(point)[-1], -1.)
             self.assertEqual(local.evals, 1)
             local.value(np.array([0., 0., 0., 1.-1e-12, 1e-12]))
@@ -52,7 +52,7 @@ class G4Tests(unittest.TestCase):
         for strategy in (None, 'decoupled'):
             local = Local(search, None, [0], start, 0, 1, 5)
             local.strategy = strategy
-            with patch('g4.deferred_gradient', return_value=np.ones(3)) as gradient:
+            with patch('composite_krr.search.kite.refinement.deferred_gradient', return_value=np.ones(3)) as gradient:
                 local.adam(start, 1)
                 gradient.assert_not_called()
                 local.jac(local.best_x)
@@ -72,7 +72,7 @@ class G4Tests(unittest.TestCase):
             search.trial.side_effect = lambda cache, blocks, p, *args: (1., 1. + (p-x)@grad)
             local = Local(search, None, [0, 1], x, 0, 1, 30)
             local.method = "adam"
-            with patch("g4.deferred_gradient", return_value=grad):
+            with patch("composite_krr.search.kite.refinement.deferred_gradient", return_value=grad):
                 local.jac(x)
             local.method = "slsqp"
 
@@ -87,7 +87,7 @@ class G4Tests(unittest.TestCase):
                 self.assertAlmostEqual((fun(z+1e-4*direction)-fun(z-1e-4*direction))/2e-4, slope)
                 return SimpleNamespace(x=z, success=True, nit=1, message='ok', status=0)
 
-            with patch("g4.minimize", inspect):
+            with patch("composite_krr.search.kite.refinement.minimize", inspect):
                 local.slsqp(x)
             np.testing.assert_array_equal(grad, [2., 4., 8., 1001., 999.])
 
@@ -101,7 +101,7 @@ class G4Tests(unittest.TestCase):
         start = np.array([.5, 0., 1.])
         local = Local(search, None, [0], start, 0, 1, 4)
         local.value(start)
-        with patch("g4.deferred_gradient", side_effect=lambda c,x,*a,**kw: np.array([2*x[0],0.,0.])), \
+        with patch("composite_krr.search.kite.refinement.deferred_gradient", side_effect=lambda c,x,*a,**kw: np.array([2*x[0],0.,0.])), \
                 patch.object(local, "slsqp", return_value="ok") as restart:
             local.recover("stalled")
         restart.assert_called_once()
@@ -171,7 +171,7 @@ class G4Tests(unittest.TestCase):
                 fun(x)
                 jac(x)
                 return SimpleNamespace(x=x, success=True, nit=1, message='ok', status=0)
-            with patch('g4.minimize', immediate):
+            with patch('composite_krr.search.kite.refinement.minimize', immediate):
                 self.assertEqual(local.slsqp(point), 'ok')
             event = search.event.call_args.kwargs
             self.assertEqual(search.trial.call_count, 1)
@@ -246,7 +246,7 @@ class G4Tests(unittest.TestCase):
             search.trial.side_effect = score
             local = Local(search, cache, [0, 1], start, 0, 1, 200)
             local.strategy = strategy
-            with patch('g4.deferred_gradient', side_effect=lambda *a, **kw:
+            with patch('composite_krr.search.kite.refinement.deferred_gradient', side_effect=lambda *a, **kw:
                        np.array([-.01]*4 + [1., -1.])):
                 local.adam(start, 40)
             events = [c.kwargs for c in search.event.call_args_list if c.args[0]=='g4_expansion_step']
@@ -290,7 +290,7 @@ class G4Tests(unittest.TestCase):
             search.trial.side_effect = trial
             local = Local(search, Mock(kernel_types=['power:1.4', 'rbf']), [0, 1], start, 0, 1, 200)
             local.strategy = strategy
-            with patch('g4.deferred_gradient', return_value=np.array([-.01]*4 + [1., -1.])):
+            with patch('composite_krr.search.kite.refinement.deferred_gradient', return_value=np.array([-.01]*4 + [1., -1.])):
                 local.adam(start, 40)
             power, = [c.kwargs for c in search.event.call_args_list
                       if c.args[0]=='g4_expansion_step' and c.kwargs['group']=='powers']
@@ -317,7 +317,7 @@ class G4Tests(unittest.TestCase):
             start = np.array([0., 1., 0.])
             local = Local(search, None, [], start, 1, 1, 100)
             local.strategy = strategy
-            with patch('g4.deferred_gradient', return_value=np.array([0., 1., -1.])):
+            with patch('composite_krr.search.kite.refinement.deferred_gradient', return_value=np.array([0., 1., -1.])):
                 local.adam(start, 20)
             events = [c.kwargs for c in search.event.call_args_list if c.args[0]=='g4_expansion_step']
             self.assertEqual(events[0]['accepted_fraction'], .01)
@@ -449,7 +449,7 @@ class G4Tests(unittest.TestCase):
                 return loss, loss
             search.trial.side_effect = score
             local = Local(search, None, [], start, 1, 1, 5*cap)
-            with patch('g4.deferred_gradient', return_value=np.array([0., 1., -1.])):
+            with patch('composite_krr.search.kite.refinement.deferred_gradient', return_value=np.array([0., 1., -1.])):
                 local.adam(start, cap, safeguard=True)
             event, = [c.kwargs for c in search.event.call_args_list if c.args[0]=='g4_expansion_step']
             self.assertEqual(event['accepted_fraction'], expected)
@@ -529,8 +529,8 @@ class G4Tests(unittest.TestCase):
             search.bounds.return_value = bounds
             search.trial.return_value = (1., 1.)
             search.best.best_score_ = -1.
-            with (patch('g4.Search', return_value=search), patch('g4.Local') as local,
-                  patch('g4.expand', side_effect=screen) as expand, patch('g4.attach_random_search_history')):
+            with (patch('composite_krr.search.kite.optimization.Search', return_value=search), patch('composite_krr.search.kite.optimization.Local') as local,
+                  patch('composite_krr.search.kite.optimization.expand', side_effect=screen) as expand, patch('composite_krr.search.kite.optimization.attach_random_search_history')):
                 g4.optimize(SimpleNamespace(n_components=2), [1.,2.], [[1.,2.]]*2,
                             None, 12, '', None, SimpleNamespace(limits=budget, arm=arm))
             self.assertEqual(expand.call_count, 1)
@@ -554,8 +554,8 @@ class G4Tests(unittest.TestCase):
             search.bounds.return_value = bounds
             search.trial.return_value = (1., 1.)
             search.best.best_score_ = -1.
-            with (patch('g4.Search', return_value=search), patch('g4.Local') as local,
-                  patch('g4.expand', side_effect=screen) as expand, patch('g4.attach_random_search_history')):
+            with (patch('composite_krr.search.kite.optimization.Search', return_value=search), patch('composite_krr.search.kite.optimization.Local') as local,
+                  patch('composite_krr.search.kite.optimization.expand', side_effect=screen) as expand, patch('composite_krr.search.kite.optimization.attach_random_search_history')):
                 g4.optimize(SimpleNamespace(n_components=2), [1.,2.], [[1.,2.]]*2,
                             None, 12, '', None, SimpleNamespace(limits=budget, arm=arm))
             self.assertEqual(expand.call_count, 2 + int(diagnostic) if arm == 'g4s' else 1)

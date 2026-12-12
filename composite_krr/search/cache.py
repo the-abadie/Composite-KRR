@@ -18,9 +18,7 @@ from composite_krr.kernels.functions import UnsupportedDistanceKernelError
 from composite_krr.reporting.logging_utils import time_dif
 
 time_log = logging.getLogger("timing")
-
 logger = logging.getLogger("search")
-
 
 
 def _prepare_search_cache(
