@@ -28,7 +28,7 @@ from composite_krr.kernels.bandwidth import (
 )
 from composite_krr.kernels.mixing import kernel_term_count
 from composite_krr.estimators import CompositeKRREstimator as CompositeKRREstimator  # Historical import path
-from cached_scoring import (
+from composite_krr.cv.scoring import (
     cache_with_task_coupling,
     candidate_task_coupling,
     normalize_cached_scoring_backend,
@@ -36,17 +36,11 @@ from cached_scoring import (
     score_candidates_from_cache,
 )
 from composite_krr.estimators.inputs import resolve_kernel_hyperparameters, resolve_sequence
-from kernel_cache import (
-    build_distance_cache,
-    extract_regressor,
-    extract_target_transformer,
-)
-from nystrom_cache import (
-    build_nystrom_distance_cache,
-    is_nystrom_distance_cache,
-    is_nystrom_regressor,
-    nystrom_cache_to_pytorch,
-)
+from composite_krr.cv.cache import build_distance_cache
+from composite_krr.cv.targets import extract_regressor, extract_target_transformer
+from composite_krr.cv.nystrom_cache import build_nystrom_distance_cache
+from composite_krr.cv.nystrom_torch import nystrom_cache_to_pytorch
+from composite_krr.cv.nystrom_folds import is_nystrom_distance_cache, is_nystrom_regressor
 from composite_krr.kernels.functions import UnsupportedDistanceKernelError
 from composite_krr.reporting.history import (
     attach_random_search_history,
@@ -867,7 +861,7 @@ def staged_random_search_cv(
         regressor = extract_regressor(estimator)
         n_terms = kernel_term_count(regressor, n_components)
         using_nystrom = is_nystrom_regressor(regressor)
-        from composite_krr.cv_memory import mark
+        from composite_krr.cv.memory import mark
         mixture = search_clock is not None and (
             search_clock.arm == "g3" or search_clock.arm.startswith("g4"))
         mark("cache")

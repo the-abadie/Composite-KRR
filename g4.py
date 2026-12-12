@@ -6,7 +6,7 @@ from time import perf_counter
 from types import SimpleNamespace
 
 from composite_krr.kernels.metrics import at_point, powers, metric_of
-from composite_krr.cv_memory import enabled, using
+from composite_krr.cv.memory import enabled, using
 import numpy as np
 from scipy.optimize import minimize
 from scipy.stats import qmc
@@ -705,7 +705,7 @@ def early_expansions(search, challenger, screen, budget):
     branches = (search.lead, challenger)
     seen = set()
     gains = []
-    from composite_krr.cv_memory import mark
+    from composite_krr.cv.memory import mark
     for cycle in (1, 2):
         before = -search.best.best_score_
         for branch in branches:
@@ -764,7 +764,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
             folds.append(replace(fold, target_transformer=readout))
         cache = replace(cache, folds=folds)
         del folds, fold
-    from composite_krr.cv_memory import balance_validation, mark
+    from composite_krr.cv.memory import balance_validation, mark
     balance_validation((cache, i) for i in blocks)
     logger.info("%s | 96 Sobol candidates | %d starts | up to %d cycles",
                 clock.arm.upper(), budget.starts, budget.cycles)

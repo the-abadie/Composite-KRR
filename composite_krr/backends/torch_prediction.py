@@ -72,7 +72,7 @@ def composite_kernel_from_distances_pytorch(
         out = first_distance.unpack(packed.squeeze(1))
     else:
         # Stream host or mixed-layout distances one block at a time.
-        from composite_krr.cv_memory import compute_matrix
+        from composite_krr.cv.memory import compute_matrix
         blocks = (compute_matrix(dense_distance(d), device) for d in distances)
         if additive:
             out = _additive_kernel(blocks, gammas, weights, torch, kernel_types)

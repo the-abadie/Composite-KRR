@@ -7,15 +7,16 @@ import logging
 import numpy as np
 from sklearn.base import clone
 from sklearn.model_selection import cross_val_score
-from cached_scoring import (
+from composite_krr.cv.scoring import (
     normalize_cached_scoring_backend,
     resolve_candidate_hyperparameter_arrays,
     score_candidates_from_cache,
     score_estimator_params_from_cache,
 )
-from kernel_cache import extract_regressor
+from composite_krr.cv.targets import extract_regressor
 from composite_krr.kernels.mixing import kernel_term_count
-from nystrom_cache import is_nystrom_distance_cache, nystrom_cache_to_pytorch
+from composite_krr.cv.nystrom_folds import is_nystrom_distance_cache
+from composite_krr.cv.nystrom_torch import nystrom_cache_to_pytorch
 from composite_krr.reporting.history import bayesian_search_history
 
 logger = logging.getLogger("search")

@@ -52,7 +52,7 @@ def candidate_parameters(estimator, candidate, n_components):
     if np.isscalar(gammas):
         gammas = [gammas] * n_components
     from composite_krr.kernels.mixing import kernel_term_count
-    from kernel_cache import extract_regressor
+    from composite_krr.cv.targets import extract_regressor
     regressor = extract_regressor(estimator)
     weights = values.get(prefix + "kernel_weights")
     if weights is None:
@@ -140,7 +140,7 @@ class StageJournal:
         self.estimator, self.n_components = estimator, n_components
         self.families = None
         if parent.settings.get("kernel_family_cv"):
-            from kernel_cache import extract_regressor
+            from composite_krr.cv.targets import extract_regressor
             from composite_krr.estimators.inputs import resolve_sequence
             self.families = resolve_sequence("kernel_types", extract_regressor(estimator).kernel_types,
                                              n_components, "rbf")

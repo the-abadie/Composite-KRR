@@ -8,9 +8,7 @@ from composite_krr.backends.torch_cache import TorchFoldDistanceCache
 from composite_krr.backends.torch_runtime import (
     require_torch,
 )
-from kernel_cache import (
-    inverse_transform_target,
-)
+from composite_krr.cv.targets import inverse_transform_target
 
 
 def _inverse_transform_prediction_batch_pytorch(

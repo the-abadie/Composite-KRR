@@ -22,7 +22,7 @@ from composite_krr.reporting.evaluation import evaluate_held_out, report_alignme
 from composite_krr.reporting.logging_utils import configure_logging, time_dif
 from composite_krr.reporting.timing import RunTimer
 from composite_krr.search.options import fit_search
-from target_scoring import make_target_scorer
+from composite_krr.cv.target_scoring import make_target_scorer
 
 logger = logging.getLogger("CKRR")
 time_log = logging.getLogger("timing")
@@ -98,7 +98,7 @@ def _execute(spec):
 
     time_end_training_preparation = stage_clock()
     search_result = fit_search(spec, estimator, X_train_val, y_train_val, cv, scoring, stage_clock)
-    from composite_krr.cv_memory import mark
+    from composite_krr.cv.memory import mark
     mark("evaluation")
     time_end_training = stage_clock()
 
@@ -201,7 +201,7 @@ def run(configuration):
         write_immutable(output / "resolved_config.sha256", resolved.sha256() + "\n")
         configure_logging(resolved.spec.verbosity, log_path=output / "run.log")
         try:
-            from composite_krr.cv_memory import using
+            from composite_krr.cv.memory import using
             with using(resolved.spec.execution.distance_cache.memory_options or (),
                        resolved.spec.reporting.memory_profile, resolved.spec.execution.torch.device,
                        resident_cache_gib=resolved.spec.execution.distance_cache.resident_cache_gib):

@@ -106,7 +106,7 @@ def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
         runtime["gpus"] = [{"index": i, "name": torch.cuda.get_device_name(i),
                             "peak_allocated_bytes": torch.cuda.max_memory_allocated(i)}
                            for i in range(torch.cuda.device_count())]
-        from composite_krr.cv_memory import finish
+        from composite_krr.cv.memory import finish
         finish(runtime)
     blocks = [array_record(d.path, archive_key=d.archive_key) for d in spec.descriptors]
     if target_names is None:

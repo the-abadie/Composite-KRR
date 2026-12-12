@@ -14,11 +14,8 @@ from composite_krr.backends.torch_runtime import (
     resolve_torch_devices,
     resolve_torch_dtype,
 )
+from composite_krr.cv.folds import DistanceCache, FoldDistanceCache
 from composite_krr.data.target_arrays import as_target_matrix
-from kernel_cache import (
-    DistanceCache,
-    FoldDistanceCache,
-)
 
 _torch_cuda_warmup_lock = threading.Lock()
 
@@ -113,7 +110,7 @@ def _fold_distance_cache_to_pytorch(
     torch,
 ) -> TorchFoldDistanceCache:
     y_validation = as_target_matrix(fold.y_validation, dtype=float)
-    from composite_krr.cv_memory import enabled
+    from composite_krr.cv.memory import enabled
     distance_device = "cpu" if fold.storage == "host" else device
     stored_dtype = torch.float32 if enabled("float32_storage") else dtype
     return TorchFoldDistanceCache(

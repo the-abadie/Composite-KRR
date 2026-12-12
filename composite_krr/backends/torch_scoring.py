@@ -24,14 +24,11 @@ from composite_krr.backends.torch_transforms import (
     _inverse_transform_prediction_batch,
     _inverse_transform_prediction_batch_pytorch,
 )
+from composite_krr.cv.folds import DistanceCache, FoldDistanceCache
+from composite_krr.cv.targets import score_predictions
 from composite_krr.data.target_arrays import as_target_matrix
 from composite_krr.estimators.inputs import (
     validate_candidate_arrays as _validate_candidate_arrays,
-)
-from kernel_cache import (
-    DistanceCache,
-    FoldDistanceCache,
-    score_predictions,
 )
 
 
@@ -257,7 +254,7 @@ def _score_prediction_batch_pytorch(
     y_pred_batch,
     scoring,
 ):
-    from target_scoring import TransformedTargetScorer
+    from composite_krr.cv.target_scoring import TransformedTargetScorer
     transformed = isinstance(scoring, TransformedTargetScorer)
     if not isinstance(scoring, str) and not transformed:
         return None
