@@ -3,10 +3,54 @@ from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
+from sklearn.model_selection import KFold, PredefinedSplit
 
 from target_utils import as_target_matrix
 
 logger = logging.getLogger("preparation")
+
+
+def prepare_splits(split, target, *, seed, rng):
+    """Return global training and test indices, with CV relative to the training pool."""
+    if split.mode == "predefined":
+        return _predefined_splits(split, len(target))
+
+    pool_size = split.n_samples or len(target)
+    if pool_size > len(target):
+        raise ValueError(f"split.n_samples={pool_size} exceeds the target length {len(target)}.")
+    pool = (np.arange(len(target), dtype=int) if pool_size == len(target)
+            else rng.choice(len(target), size=pool_size, replace=False))
+    n_train = split.training_count(pool_size)
+    if not split.n_folds <= n_train < pool_size:
+        raise ValueError("Training count must be at least n_folds and leave held-out test samples.")
+    if split.stratify and split.n_strata > n_train:
+        raise ValueError("split.n_strata cannot exceed the training count.")
+
+    logger.debug("%d samples to be used for training/validation.", n_train)
+    logger.debug("%d samples to be held-out for testing.", pool_size - n_train)
+    if split.stratify:
+        train, test = stratified_selection_with_remainder(
+            target=target[pool], n_strata=split.n_strata, n_total=n_train, rng=rng,
+        )
+        train, test = pool[train], pool[test]
+    else:
+        train, test = randomized_selection_with_remainder(arr=pool, N=n_train, rng=rng)
+    return train, test, KFold(n_splits=split.n_folds, shuffle=True, random_state=seed)
+
+
+def _predefined_splits(split, target_length):
+    train = np.asarray(np.load(split.train_indices))
+    validation = load_predefined_validation_folds(split.validation_folds)
+    test = np.asarray(np.load(split.test_indices))
+    validate_predefined_splits(train, validation, test, target_length)
+
+    # Fixed training rows precede the validation folds and participate in every fit.
+    pool = np.concatenate([train, *validation])
+    labels = np.concatenate([
+        np.full(len(train), -1, dtype=int),
+        *(np.full(len(fold), i, dtype=int) for i, fold in enumerate(validation)),
+    ])
+    return pool, test, PredefinedSplit(test_fold=labels)
 
 
 def randomized_selection_with_remainder(arr, N, rng) -> tuple[NDArray, NDArray]:

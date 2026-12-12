@@ -497,6 +497,245 @@ def _uniform_weights(size: int) -> np.ndarray:
     return np.full(size, 1.0 / size, dtype=float)
 
 
+def _validate_search_budget(n_components, n_iter_stage1, n_iter_stage2, n_iter_stage3, *,
+                            n_trials_bayesian, bayesian_patience, history_batch_size, bayesian_rounds):
+    if n_components <= 0:
+        raise ValueError(f"n_components must be positive, got {n_components}.")
+
+    for stage, n_iter in {1: n_iter_stage1, 2: n_iter_stage2}.items():
+        if n_iter <= 0:
+            raise ValueError(f"n_iter_stage{stage} must be positive, got {n_iter}.")
+    if n_iter_stage3 < 0:
+        raise ValueError(f"n_iter_stage3 must be non-negative, got {n_iter_stage3}.")
+    if n_trials_bayesian is not None and n_trials_bayesian < 0:
+        raise ValueError(
+            f"n_trials_bayesian must be non-negative, got {n_trials_bayesian}."
+        )
+    if bayesian_patience is not None and bayesian_patience <= 0:
+        raise ValueError(
+            "bayesian_patience must be positive when set, "
+            f"got {bayesian_patience}."
+        )
+
+    if type(history_batch_size) is not int or history_batch_size <= 0:
+        raise ValueError("history_batch_size must be a positive integer.")
+    if type(bayesian_rounds) is not int or bayesian_rounds <= 0:
+        raise ValueError("bayesian_rounds must be a positive integer.")
+    if n_trials_bayesian and bayesian_rounds > n_trials_bayesian:
+        raise ValueError("Bayesian rounds cannot exceed the positive total trial cap.")
+
+
+def _prepare_search_cache(
+    estimator, X, y, cv, *, enabled, using_nystrom, mixture, search_output_dir,
+    n_components, block_size, dtype, n_jobs, memory_fraction, storage,
+    cached_scoring_backend, pytorch_device, pytorch_devices, stage_clock,
+):
+    """Build the training and scoring caches and record the cost of this stage."""
+    if not enabled:
+        return None, None, (0.0, 0.0, "Distance Matrix Pre-Caching (Skipped)")
+
+    start = stage_clock()
+    backend = dict(cached_scoring_backend=cached_scoring_backend, pytorch_device=pytorch_device,
+                   pytorch_devices=pytorch_devices, dtype=dtype)
+    options = dict(n_components=n_components, block_size=block_size, n_jobs=n_jobs,
+                   memory_fraction=memory_fraction, **backend)
+    if using_nystrom:
+        distance_cache = _maybe_build_nystrom_distance_cache(estimator, X, y, cv, **options)
+        scoring_cache = distance_cache
+        label = "Nyström Landmark Distance Pre-Caching"
+    else:
+        distance_cache = _maybe_build_distance_cache(
+            estimator, X, y, cv, exclude_constant_blocks=mixture, storage=storage, **options,
+        )
+        scoring_cache = _prepare_scoring_distance_cache(distance_cache, **backend)
+        label = "Distance Matrix Pre-Caching"
+    if getattr(estimator, "readout", None) is not None and search_output_dir is not None:
+        if distance_cache is None:
+            raise ValueError("Extensive readout evidence requires the exact distance cache")
+        from target_readout import save_cv_readouts
+        save_cv_readouts(distance_cache, search_output_dir)
+    end = stage_clock()
+    if distance_cache is None:
+        label += " (Unavailable)"
+    time_log.info("Kernel cache preparation completed in %s.", time_dif(start, end))
+    return distance_cache, scoring_cache, (start, end, label)
+
+
+def _fit_random_stages(
+    estimator, X, y, *, n_components, n_terms, prefix, alpha_bounds, gamma_prior_bounds,
+    component_gamma_bounds, kernel_weight_bounds, n_iter_stage1, n_iter_stage2, n_iter_stage3,
+    refine_decades, top_k_fraction, top_k_min_candidates, top_k_padding_decades,
+    stage3_weight_concentration, multistart, random_state, journal, stage_clock, fit_options,
+):
+    """Run the broad search, local branches and optional top-k refinement in order."""
+    stage1_estimator = _clone_with_params(
+        estimator,
+        prefix=prefix,
+        kernel_weights=_uniform_weights(n_terms).tolist(),
+    )
+    logger.warning(
+        "Beginning Stage 1 broad alpha/gamma scale search with equal "
+        f"weights. [{n_iter_stage1} iterations]"
+    )
+    time_stage1_start = stage_clock()
+    stage1 = _fit_search(
+        stage1_estimator,
+        X,
+        y,
+        journal=journal,
+        param_distributions=make_param_distributions(
+            n_components,
+            n_terms=n_terms,
+            alpha_bounds=alpha_bounds,
+            gamma_bounds=gamma_prior_bounds,
+            prefix=prefix,
+            include_kernel_weights=False,
+        ),
+        n_iter=n_iter_stage1,
+        random_state=random_state,
+        stage_name="Stage 1",
+        **fit_options,
+    )
+    time_stage1_end = stage_clock()
+    time_log.info(f"Stage 1 completed in {time_dif(time_stage1_start, time_stage1_end)}.")
+
+    stage1_best_params = _complete_unprefixed_params_from_search(
+        stage1,
+        n_components=n_components,
+    )
+    time_stage2_start = stage_clock()
+    local_trials = n_iter_stage2 // 3 if multistart else n_iter_stage2
+
+    def fit_local(center, seed, name):
+        stage2_alpha_bounds = _narrow_log_bounds_around(
+            center["alpha"],
+            alpha_bounds,
+            refine_decades,
+        )
+        stage2_gamma_bounds = [
+            _narrow_log_bounds_around(gamma, legal_bounds, refine_decades)
+            for gamma, legal_bounds in zip(
+                center["gammas"],
+                component_gamma_bounds,
+            )
+        ]
+
+        logger.warning(
+            "Beginning Stage 2 local alpha/gamma search with simplex weights. "
+            f"[{local_trials} iterations]"
+        )
+        return _fit_search(
+            estimator,
+            X,
+            y,
+            journal=journal,
+            param_distributions=make_param_distributions(
+                n_components,
+                n_terms=n_terms,
+                alpha_bounds=stage2_alpha_bounds,
+                gamma_bounds=stage2_gamma_bounds,
+                kernel_weight_bounds=kernel_weight_bounds,
+                prefix=prefix,
+            ),
+            n_iter=local_trials,
+            random_state=seed,
+            stage_name=name,
+            **fit_options,
+        )
+
+    starts = []
+    local_stages = []
+    if multistart:
+        from kernel_family import diverse_starts
+        starts = diverse_starts(stage1, prefix)
+        if journal:
+            journal.append(dict(event="diverse_starts", stage1_trials=[i + 1 for i in starts]))
+        for branch, index in enumerate(starts):
+            center = {k.removeprefix(prefix): v for k, v in stage1.cv_results_["params"][index].items()}
+            local_stages.append(fit_local(center, _branch_seed(random_state, branch), f"Local {branch+1}"))
+    else:
+        local_stages.append(fit_local(stage1_best_params, random_state, "Stage 2"))
+    stage2 = local_stages[0]
+    time_stage2_end = stage_clock()
+    time_log.info(f"Stage 2 completed in {time_dif(time_stage2_start, time_stage2_end)}.")
+
+    if n_iter_stage3 > 0:
+        stage2_top_params = _top_candidate_params(
+            stage2,
+            fraction=top_k_fraction,
+            min_candidates=top_k_min_candidates,
+        )
+        stage3_alpha_bounds = _top_k_log_bounds(
+            stage2_top_params,
+            lambda params: params[f"{prefix}alpha"],
+            legal_bounds=alpha_bounds,
+            padding_decades=top_k_padding_decades,
+        )
+        stage3_gamma_bounds = [
+            _top_k_log_bounds(
+                stage2_top_params,
+                lambda params, component_index=component_index: (
+                    params[f"{prefix}gammas"][component_index]
+                ),
+                legal_bounds=component_gamma_bounds[component_index],
+                padding_decades=top_k_padding_decades,
+            )
+            for component_index in range(n_components)
+        ]
+        stage3_weight_distribution = None
+        if n_terms > 1:
+            stage3_weight_distribution = SimplexWeightDistribution(
+                n_terms,
+                center=_average_kernel_weights(
+                    stage2_top_params,
+                    key=f"{prefix}kernel_weights",
+                    n_components=n_terms,
+                ),
+                concentration=stage3_weight_concentration,
+            )
+
+        logger.warning(
+            "Beginning Stage 3 top-k alpha/gamma refinement with centered "
+            f"simplex weights. [{n_iter_stage3} iterations]"
+        )
+        time_stage3_start = stage_clock()
+        stage3 = _fit_search(
+            estimator,
+            X,
+            y,
+            journal=journal,
+            param_distributions=make_param_distributions(
+                n_components,
+                n_terms=n_terms,
+                alpha_bounds=stage3_alpha_bounds,
+                gamma_bounds=stage3_gamma_bounds,
+                kernel_weight_bounds=kernel_weight_bounds,
+                prefix=prefix,
+                kernel_weight_distribution=stage3_weight_distribution,
+            ),
+            n_iter=n_iter_stage3,
+            random_state=random_state,
+            stage_name="Stage 3",
+            **fit_options,
+        )
+        time_stage3_end = stage_clock()
+        time_log.info(f"Stage 3 completed in {time_dif(time_stage3_start, time_stage3_end)}.")
+        stage3_timing_label = "Training: Stage III"
+    else:
+        logger.warning("Skipping Stage 3 because n_iter_stage3 is 0.")
+        time_stage3_start = 0.0
+        time_stage3_end = 0.0
+        stage3 = None
+        stage3_timing_label = "Training: Stage III (Skipped)"
+
+    timings = [
+        (time_stage1_start, time_stage1_end, "Training: Stage I"),
+        (time_stage2_start, time_stage2_end, "Training: Stage II"),
+        (time_stage3_start, time_stage3_end, stage3_timing_label),
+    ]
+    return stage1, local_stages, stage3, starts, timings
+
+
 def staged_random_search_cv(
     estimator,
     X,
@@ -555,30 +794,11 @@ def staged_random_search_cv(
     bayesian_batch_size: int = 1,
     stage_clock=perf_counter,
 ) -> StagedRandomSearchResult:
-    if n_components <= 0:
-        raise ValueError(f"n_components must be positive, got {n_components}.")
-
-    for stage, n_iter in {1: n_iter_stage1, 2: n_iter_stage2}.items():
-        if n_iter <= 0:
-            raise ValueError(f"n_iter_stage{stage} must be positive, got {n_iter}.")
-    if n_iter_stage3 < 0:
-        raise ValueError(f"n_iter_stage3 must be non-negative, got {n_iter_stage3}.")
-    if n_trials_bayesian is not None and n_trials_bayesian < 0:
-        raise ValueError(
-            f"n_trials_bayesian must be non-negative, got {n_trials_bayesian}."
-        )
-    if bayesian_patience is not None and bayesian_patience <= 0:
-        raise ValueError(
-            "bayesian_patience must be positive when set, "
-            f"got {bayesian_patience}."
-        )
-
-    if type(history_batch_size) is not int or history_batch_size <= 0:
-        raise ValueError("history_batch_size must be a positive integer.")
-    if type(bayesian_rounds) is not int or bayesian_rounds <= 0:
-        raise ValueError("bayesian_rounds must be a positive integer.")
-    if n_trials_bayesian and bayesian_rounds > n_trials_bayesian:
-        raise ValueError("Bayesian rounds cannot exceed the positive total trial cap.")
+    _validate_search_budget(
+        n_components, n_iter_stage1, n_iter_stage2, n_iter_stage3,
+        n_trials_bayesian=n_trials_bayesian, bayesian_patience=bayesian_patience,
+        history_batch_size=history_batch_size, bayesian_rounds=bayesian_rounds,
+    )
     if kernel_family_candidates is not None and not kernel_family_cv:
         raise ValueError("kernel_family_candidates requires kernel_family_cv=True.")
     if family_schedule is not None:
@@ -644,8 +864,6 @@ def staged_random_search_cv(
     manager = (SearchJournal(search_output_dir, settings=settings, context=search_context)
                if search_output_dir is not None else nullcontext(None))
     with manager as journal:
-        distance_cache = None
-        scoring_distance_cache = None
         regressor = extract_regressor(estimator)
         n_terms = kernel_term_count(regressor, n_components)
         using_nystrom = is_nystrom_regressor(regressor)
@@ -653,75 +871,14 @@ def staged_random_search_cv(
         mixture = search_clock is not None and (
             search_clock.arm == "g3" or search_clock.arm.startswith("g4"))
         mark("cache")
-        if use_distance_cache:
-            time_cache_start: float = stage_clock()
-            if using_nystrom:
-                distance_cache = _maybe_build_nystrom_distance_cache(
-                    estimator,
-                    X,
-                    y,
-                    cv,
-                    n_components=n_components,
-                    block_size=distance_block_size,
-                    dtype=distance_dtype,
-                    n_jobs=distance_cache_n_jobs,
-                    memory_fraction=distance_cache_memory_fraction,
-                    cached_scoring_backend=cached_scoring_backend,
-                    pytorch_device=pytorch_device,
-                    pytorch_devices=pytorch_devices,
-                )
-                scoring_distance_cache = distance_cache
-            else:
-                distance_cache = _maybe_build_distance_cache(
-                    estimator,
-                    X,
-                    y,
-                    cv,
-                    exclude_constant_blocks=mixture,
-                    n_components=n_components,
-                    block_size=distance_block_size,
-                    dtype=distance_dtype,
-                    n_jobs=distance_cache_n_jobs,
-                    memory_fraction=distance_cache_memory_fraction,
-                    storage=distance_cache_storage,
-                    cached_scoring_backend=cached_scoring_backend,
-                    pytorch_device=pytorch_device,
-                    pytorch_devices=pytorch_devices,
-                )
-                scoring_distance_cache = _prepare_scoring_distance_cache(
-                    distance_cache,
-                    cached_scoring_backend=cached_scoring_backend,
-                    pytorch_device=pytorch_device,
-                    pytorch_devices=pytorch_devices,
-                    dtype=distance_dtype,
-                )
-            if getattr(estimator, "readout", None) is not None and search_output_dir is not None:
-                if distance_cache is None:
-                    raise ValueError("Extensive readout evidence requires the exact distance cache")
-                from target_readout import save_cv_readouts
-                save_cv_readouts(distance_cache, search_output_dir)
-            time_cache_end: float = stage_clock()
-            cache_timing_label = (
-                (
-                    "Nyström Landmark Distance Pre-Caching"
-                    if using_nystrom
-                    else "Distance Matrix Pre-Caching"
-                )
-                if distance_cache is not None
-                else (
-                    "Nyström Landmark Distance Pre-Caching (Unavailable)"
-                    if using_nystrom
-                    else "Distance Matrix Pre-Caching (Unavailable)"
-                )
-            )
-            time_log.info(
-                f"Kernel cache preparation completed in "
-                f"{time_dif(time_cache_start, time_cache_end)}."
-            )
-        else:
-            time_cache_start = 0.0
-            time_cache_end = 0.0
-            cache_timing_label = "Distance Matrix Pre-Caching (Skipped)"
+        distance_cache, scoring_distance_cache, cache_timing = _prepare_search_cache(
+            estimator, X, y, cv, enabled=use_distance_cache, using_nystrom=using_nystrom,
+            mixture=mixture, search_output_dir=search_output_dir, n_components=n_components,
+            block_size=distance_block_size, dtype=distance_dtype, n_jobs=distance_cache_n_jobs,
+            memory_fraction=distance_cache_memory_fraction, storage=distance_cache_storage,
+            cached_scoring_backend=cached_scoring_backend, pytorch_device=pytorch_device,
+            pytorch_devices=pytorch_devices, stage_clock=stage_clock,
+        )
 
         mark("bandwidth")
         time_gamma_start = stage_clock()
@@ -809,7 +966,7 @@ def staged_random_search_cv(
                                  build_alternate=build_alternate, source_blocks=source_blocks, **optimizer_options)
                 search_clock.finish(journal)
                 mark("refit")
-                timings = [(time_cache_start, time_cache_end, cache_timing_label),
+                timings = [cache_timing,
                            (time_gamma_start, time_gamma_end, "Training: Bandwidth Prior Estimation"),
                            (start, stage_clock(), f"Training: {stage.stage_name} search")]
                 final_params = stage.best_params_
@@ -819,192 +976,29 @@ def staged_random_search_cv(
                 return _finish_search(stage, estimator, X, y, final_params, refit,
                                       cached_scoring_backend, stage_clock, timings, journal,
                                       stage1=stage, stage2=None, stage3=None)
-        stage1_estimator = _clone_with_params(
-            estimator,
-            prefix=prefix,
-            kernel_weights=_uniform_weights(n_terms).tolist(),
-        )
-        logger.warning(
-            "Beginning Stage 1 broad alpha/gamma scale search with equal "
-            f"weights. [{n_iter_stage1} iterations]"
-        )
-        time_stage1_start:float = stage_clock()
-        stage1 = _fit_search(
-            stage1_estimator,
-            X,
-            y,
-            journal=journal,
-            param_distributions=make_param_distributions(
-                n_components,
-                n_terms=n_terms,
-                alpha_bounds=alpha_bounds,
-                gamma_bounds=gamma_prior_bounds,
-                prefix=prefix,
-                include_kernel_weights=False,
+        stage1, local_stages, stage3, starts, random_timings = _fit_random_stages(
+            estimator, X, y, n_components=n_components, n_terms=n_terms, prefix=prefix,
+            alpha_bounds=alpha_bounds, gamma_prior_bounds=gamma_prior_bounds,
+            component_gamma_bounds=component_gamma_bounds, kernel_weight_bounds=kernel_weight_bounds,
+            n_iter_stage1=n_iter_stage1, n_iter_stage2=n_iter_stage2, n_iter_stage3=n_iter_stage3,
+            refine_decades=refine_decades, top_k_fraction=top_k_fraction,
+            top_k_min_candidates=top_k_min_candidates, top_k_padding_decades=top_k_padding_decades,
+            stage3_weight_concentration=stage3_weight_concentration, multistart=multistart,
+            random_state=random_state, journal=journal, stage_clock=stage_clock,
+            fit_options=dict(
+                scoring=scoring,
+                cv=cv,
+                n_jobs=n_jobs,
+                blas_threads=random_search_blas_threads,
+                refit=False,
+                distance_cache=scoring_distance_cache,
+                cached_scoring_backend=cached_scoring_backend,
+                pytorch_device=pytorch_device,
+                pytorch_devices=pytorch_devices,
+                pytorch_candidate_batch_size=pytorch_candidate_batch_size,
             ),
-            n_iter=n_iter_stage1,
-            scoring=scoring,
-            cv=cv,
-            random_state=random_state,
-            n_jobs=n_jobs,
-            blas_threads=random_search_blas_threads,
-            refit=False,
-            stage_name="Stage 1",
-            distance_cache=scoring_distance_cache,
-            cached_scoring_backend=cached_scoring_backend,
-            pytorch_device=pytorch_device,
-            pytorch_devices=pytorch_devices,
-            pytorch_candidate_batch_size=pytorch_candidate_batch_size,
         )
-        time_stage1_end:float = stage_clock()
-        time_log.info(f"Stage 1 completed in {time_dif(time_stage1_start, time_stage1_end)}.")
-
-        stage1_best_params = _complete_unprefixed_params_from_search(
-            stage1,
-            n_components=n_components,
-        )
-        time_stage2_start = stage_clock()
-        local_trials = n_iter_stage2 // 3 if multistart else n_iter_stage2
-
-        def fit_local(center, seed, name):
-            stage2_alpha_bounds = _narrow_log_bounds_around(
-                center["alpha"],
-                alpha_bounds,
-                refine_decades,
-            )
-            stage2_gamma_bounds = [
-                _narrow_log_bounds_around(gamma, legal_bounds, refine_decades)
-                for gamma, legal_bounds in zip(
-                    center["gammas"],
-                    component_gamma_bounds,
-                )
-            ]
-
-            logger.warning(
-                "Beginning Stage 2 local alpha/gamma search with simplex weights. "
-                f"[{local_trials} iterations]"
-            )
-            return _fit_search(
-                estimator,
-                X,
-                y,
-                journal=journal,
-                param_distributions=make_param_distributions(
-                    n_components,
-                    n_terms=n_terms,
-                    alpha_bounds=stage2_alpha_bounds,
-                    gamma_bounds=stage2_gamma_bounds,
-                    kernel_weight_bounds=kernel_weight_bounds,
-                    prefix=prefix,
-                ),
-                n_iter=local_trials,
-                scoring=scoring,
-                cv=cv,
-                random_state=seed,
-                n_jobs=n_jobs,
-                blas_threads=random_search_blas_threads,
-                refit=False,
-                stage_name=name,
-                distance_cache=scoring_distance_cache,
-                cached_scoring_backend=cached_scoring_backend,
-                pytorch_device=pytorch_device,
-                pytorch_devices=pytorch_devices,
-                pytorch_candidate_batch_size=pytorch_candidate_batch_size,
-            )
-
-        local_stages = []
-        if multistart:
-            from kernel_family import diverse_starts
-            starts = diverse_starts(stage1, prefix)
-            if journal:
-                journal.append(dict(event="diverse_starts", stage1_trials=[i + 1 for i in starts]))
-            for branch, index in enumerate(starts):
-                center = {k.removeprefix(prefix): v for k, v in stage1.cv_results_["params"][index].items()}
-                local_stages.append(fit_local(center, _branch_seed(random_state, branch), f"Local {branch+1}"))
-        else:
-            local_stages.append(fit_local(stage1_best_params, random_state, "Stage 2"))
         stage2 = local_stages[0]
-        time_stage2_end:float = stage_clock()
-        time_log.info(f"Stage 2 completed in {time_dif(time_stage2_start, time_stage2_end)}.")
-
-        if n_iter_stage3 > 0:
-            stage2_top_params = _top_candidate_params(
-                stage2,
-                fraction=top_k_fraction,
-                min_candidates=top_k_min_candidates,
-            )
-            stage3_alpha_bounds = _top_k_log_bounds(
-                stage2_top_params,
-                lambda params: params[f"{prefix}alpha"],
-                legal_bounds=alpha_bounds,
-                padding_decades=top_k_padding_decades,
-            )
-            stage3_gamma_bounds = [
-                _top_k_log_bounds(
-                    stage2_top_params,
-                    lambda params, component_index=component_index: (
-                        params[f"{prefix}gammas"][component_index]
-                    ),
-                    legal_bounds=component_gamma_bounds[component_index],
-                    padding_decades=top_k_padding_decades,
-                )
-                for component_index in range(n_components)
-            ]
-            stage3_weight_distribution = None
-            if n_terms > 1:
-                stage3_weight_distribution = SimplexWeightDistribution(
-                    n_terms,
-                    center=_average_kernel_weights(
-                        stage2_top_params,
-                        key=f"{prefix}kernel_weights",
-                        n_components=n_terms,
-                    ),
-                    concentration=stage3_weight_concentration,
-                )
-
-            logger.warning(
-                "Beginning Stage 3 top-k alpha/gamma refinement with centered "
-                f"simplex weights. [{n_iter_stage3} iterations]"
-            )
-            time_stage3_start:float = stage_clock()
-            stage3 = _fit_search(
-                estimator,
-                X,
-                y,
-                journal=journal,
-                param_distributions=make_param_distributions(
-                    n_components,
-                    n_terms=n_terms,
-                    alpha_bounds=stage3_alpha_bounds,
-                    gamma_bounds=stage3_gamma_bounds,
-                    kernel_weight_bounds=kernel_weight_bounds,
-                    prefix=prefix,
-                    kernel_weight_distribution=stage3_weight_distribution,
-                ),
-                n_iter=n_iter_stage3,
-                scoring=scoring,
-                cv=cv,
-                random_state=random_state,
-                n_jobs=n_jobs,
-                blas_threads=random_search_blas_threads,
-                refit=False,
-                stage_name="Stage 3",
-                distance_cache=scoring_distance_cache,
-                cached_scoring_backend=cached_scoring_backend,
-                pytorch_device=pytorch_device,
-                pytorch_devices=pytorch_devices,
-                pytorch_candidate_batch_size=pytorch_candidate_batch_size,
-            )
-            time_stage3_end:float = stage_clock()
-            time_log.info(f"Stage 3 completed in {time_dif(time_stage3_start, time_stage3_end)}.")
-            stage3_timing_label = "Training: Stage III"
-        else:
-            logger.warning("Skipping Stage 3 because n_iter_stage3 is 0.")
-            time_stage3_start = 0.0
-            time_stage3_end = 0.0
-            stage3 = None
-            stage3_timing_label = "Training: Stage III (Skipped)"
-
         best_random_stage = _best_search_stage([stage1, *local_stages, stage3])
         final_params = _complete_prefixed_params_from_search(
             best_random_stage,
@@ -1013,11 +1007,9 @@ def staged_random_search_cv(
         )
 
         timings = [
-            (time_cache_start, time_cache_end, cache_timing_label),
+            cache_timing,
             (time_gamma_start, time_gamma_end, "Training: Bandwidth Prior Estimation"),
-            (time_stage1_start, time_stage1_end, "Training: Stage I"),
-            (time_stage2_start, time_stage2_end, "Training: Stage II"),
-            (time_stage3_start, time_stage3_end, stage3_timing_label),
+            *random_timings,
         ]
 
         random_result = StagedRandomSearchResult(

@@ -3,7 +3,6 @@ import logging
 import random
 
 import numpy as np
-from numpy.typing import NDArray
 
 import preparation
 import preprocess
@@ -14,7 +13,6 @@ from kernel_contributions import evaluate_kernel_contributions
 from estimator_factory import make_composite_krr_regressor
 from search_random import staged_random_search_cv
 from sklearn.compose import TransformedTargetRegressor
-from sklearn.model_selection import KFold, PredefinedSplit
 from utilities import configure_logging, time_dif
 from time import perf_counter, process_time, time
 from pathlib import Path
@@ -56,6 +54,141 @@ def warm_up_execution(execution):
     return {"seconds": perf_counter() - started, "devices": devices, "matrix_size": size,
             "dtype": execution.dtype, "random_state_consumed": False}
 
+
+def _search_options(spec, *, bayesian_trials):
+    """Keep the main search and kernel contribution searches on the same settings."""
+    return dict(
+        task_couplings=spec.search.task_couplings if spec.model.mtl_mode == "coupled" else None,
+        alpha_bounds=spec.search.alpha_bounds,
+        gamma_bounds=spec.search.gamma_bounds,
+        n_iter_stage1=spec.search.random.stage1,
+        n_iter_stage2=spec.search.random.stage2,
+        n_iter_stage3=spec.search.random.stage3,
+        random_state=spec.search.seed if spec.search.seed is not None else spec.seed,
+        n_jobs=spec.execution.n_jobs,
+        random_search_blas_threads=spec.execution.blas_threads,
+        prefix="regressor__",
+        n_trials_bayesian=bayesian_trials,
+        bayesian_timeout=spec.search.bayesian.timeout,
+        bayesian_patience=spec.search.bayesian.patience,
+        bayesian_batch_size=spec.search.bayesian.batch_size,
+        use_distance_cache=spec.execution.distance_cache.enabled,
+        distance_block_size=spec.execution.distance_cache.block_size,
+        distance_dtype=(spec.execution.distance_cache.dtype or spec.execution.dtype),
+        distance_cache_n_jobs=spec.execution.distance_cache.n_jobs,
+        distance_cache_memory_fraction=spec.execution.distance_cache.memory_fraction,
+        distance_cache_storage=spec.execution.distance_cache.storage,
+        gamma_prior_max_samples=spec.search.gamma_prior_max_samples,
+        cached_scoring_backend=spec.execution.backend,
+        pytorch_device=spec.execution.torch.device,
+        pytorch_devices=spec.execution.torch.devices,
+        pytorch_candidate_batch_size=spec.execution.torch.candidate_batch_size,
+        top_k_fraction=spec.search.top_k_fraction,
+        top_k_min_candidates=spec.search.top_k_min_candidates,
+        history_batch_size=spec.search.history_batch_size,
+        gamma_prior_decades=spec.search.gamma_prior_decades,
+        refine_decades=spec.search.refine_decades,
+        top_k_padding_decades=spec.search.top_k_padding_decades,
+        stage3_weight_concentration=spec.search.stage3_weight_concentration,
+        bayesian_refine_decades=spec.search.bayesian.refine_decades,
+        bayesian_rounds=spec.search.bayesian.rounds,
+        bayesian_recenter=spec.search.bayesian.recenter,
+        bayesian_reuse_observations=spec.search.bayesian.reuse_observations,
+        bayesian_weight_logit_radius=spec.search.bayesian.weight_logit_radius,
+        bayesian_min_delta_absolute=spec.search.bayesian.min_delta_absolute,
+        bayesian_min_delta_relative=spec.search.bayesian.min_delta_relative,
+        sampler_options=spec.search.bayesian.sampler.model_dump(),
+    )
+
+
+def _report_alignment(spec, search_result, X_train_val, y_train_val, idx_train_val, target_names, stage_clock):
+    """Run diagnostics only on the training and validation pool."""
+    logger = logging.getLogger("CKRR")
+    kernel_alignment_summary = None
+    kernel_alignment_timings = []
+    if spec.reporting.kernel_alignment.enabled:
+        from kernel_alignment import analyze_kernel_alignment
+        alignment_start = stage_clock()
+        alignment = analyze_kernel_alignment(
+            search_result.best_estimator_, X_train_val,
+            sample_indices=idx_train_val,
+            max_samples=spec.reporting.kernel_alignment.max_samples,
+            include_products=spec.reporting.kernel_alignment.include_products,
+            include_target=spec.reporting.kernel_alignment.include_target,
+            y=y_train_val if spec.reporting.kernel_alignment.include_target else None,
+            target_space=spec.reporting.kernel_alignment.target_space,
+            target_names=target_names,
+            random_state=spec.seed, output_dir=spec.output.directory,
+        )
+        alignment_end = stage_clock()
+        kernel_alignment_summary = {
+            key: alignment[key] for key in
+            ("method", "status", "n_available", "n_samples", "max_samples", "include_products", "include_target", "weighted")
+        }
+        kernel_alignment_summary.update(
+            report_path="kernel_alignment.json", elapsed_seconds=alignment_end - alignment_start,
+        )
+        if alignment["include_target"]:
+            kernel_alignment_summary["target_alignment"] = alignment["target_alignment"]
+        kernel_alignment_timings.append((alignment_start, alignment_end, "Post-Processing: Kernel Alignment"))
+        logger.warning("Kernel alignment: %d unweighted terms on %d/%d training/CV rows; status=%s",
+                       len(alignment["terms"]), alignment["n_samples"], alignment["n_available"], alignment["status"])
+    return kernel_alignment_summary, kernel_alignment_timings
+
+
+def _evaluate_held_out(spec, search_result, scoring, descriptors, target_data, idx_train_val, idx_test):
+    """Evaluate once and persist the prediction diagnostics and fitted parameters."""
+    logger = logging.getLogger("CKRR")
+    y_pred, y_test, test_summary = predict_held_out(
+        search_result.best_estimator_, descriptors, target_data, idx_test,
+        spec.output.directory, batch_size=spec.execution.prediction_batch_size,
+    )
+
+    _, fold_std = postprocess.best_validation_mae_and_fold_std(
+        search_result=search_result,
+        scoring=scoring,
+        ddof=1)
+
+    logger.warning("CV fold SD %.6g", fold_std)
+    logger.warning(f"Held-out test MAE : {test_summary['mae']:.6g}")
+    logger.warning(f"Held-out test RMSE: {test_summary['rmse']:.6g}")
+    if len(test_summary["target_mae"]) > 1:
+        for target_index, (target_mae, target_rmse) in enumerate(
+            zip(test_summary["target_mae"], test_summary["target_rmse"]),
+            start=1,
+        ):
+            logger.warning(
+                f"Held-out target {target_index} MAE/RMSE: "
+                f"{target_mae:.6g} / {target_rmse:.6g}"
+            )
+
+    plot_true, plot_pred = diagnostic_plot_sample(
+        y_test, y_pred, max_samples=spec.reporting.plot_max_samples,
+    )
+    plot_label = (f" ({len(plot_true):,} of {len(y_test):,} held-out rows)"
+                  if len(plot_true) < len(y_test) else "")
+    postprocess.plot_yy(y_pred=plot_pred, y_true=plot_true, OUTPUT_DIR=spec.output.directory, title_suffix=plot_label)
+    postprocess.plot_error_histogram(y_pred=plot_pred, y_true=plot_true, bins=250, OUTPUT_DIR=spec.output.directory, title_suffix=plot_label)
+
+    final = search_result.best_estimator_   # TransformedTargetRegressor
+    reg = final.regressor_                  # fitted inner KRR estimator
+    model = getattr(reg, "model_", reg)
+
+    if hasattr(model, "dual_coef_"):
+        sample_weights = model.dual_coef_   # NumPy, shape (n_train, n_targets)
+        np.save(file=f"{spec.output.directory}/sample_weights.npy", arr=sample_weights)
+    elif hasattr(model, "dual_coef_tensor_"):
+        sample_weights = model.dual_coef_tensor_.detach().cpu().numpy()
+        np.save(file=f"{spec.output.directory}/sample_weights.npy", arr=sample_weights)
+
+    np.save(file=f"{spec.output.directory}/fold_val_idx.npy", arr=idx_train_val)
+    np.save(file=f"{spec.output.directory}/test_idx.npy", arr=idx_test)
+    np.save(file=f"{spec.output.directory}/gammas.npy", arr=search_result.best_params_["regressor__gammas"])
+    np.save(file=f"{spec.output.directory}/kernel_weights.npy", arr=search_result.best_params_["regressor__kernel_weights"])
+    np.save(file=f"{spec.output.directory}/alpha.npy", arr=search_result.best_params_["regressor__alpha"])
+    return test_summary
+
+
 def _execute(spec):
     cpu_ticks = {}
 
@@ -72,7 +205,6 @@ def _execute(spec):
     paths = [d.path for d in spec.descriptors]
     normalizations = [preprocess.descriptor_preprocessing(d) for d in spec.descriptors]
     products = [[names.index(name) for name in factors] for factors in spec.kernel_products]
-    predefined = spec.split.mode == "predefined"
     random.seed(spec.seed)
     np.random.seed(spec.seed)
     rng = np.random.default_rng(spec.seed)
@@ -101,7 +233,6 @@ def _execute(spec):
     target = Target(name=spec.target.name, path=Path(spec.target.path), normalization=spec.target.normalization)
     target_data = (target.load_target_from_npz() if Path(spec.target.path).suffix.lower() == ".npz"
                    else target.load_target_from_npy())
-    TARGET_LENGTH: int = target.n_samples
 
     preparation.validate_descriptor_target_lengths(descriptors.blocks, target_data)
     time_end_prepare_target:float = stage_clock()
@@ -110,65 +241,9 @@ def _execute(spec):
 
     # 3) Split/Validate
     time_start_prepare_splits:float = stage_clock()
-    if not predefined:
-        pool_size = spec.split.n_samples or TARGET_LENGTH
-        if pool_size > TARGET_LENGTH:
-            raise ValueError(f"split.n_samples={pool_size} exceeds the target length {TARGET_LENGTH}.")
-        valid_idx = (np.arange(TARGET_LENGTH, dtype=int) if pool_size == TARGET_LENGTH
-                     else rng.choice(TARGET_LENGTH, size=pool_size, replace=False))
-        N_SAMPLES_REMAIN = len(valid_idx)
-        N_TRAIN_VAL = spec.split.training_count(N_SAMPLES_REMAIN)
-        if not spec.split.n_folds <= N_TRAIN_VAL < N_SAMPLES_REMAIN:
-            raise ValueError("Training count must be at least n_folds and leave held-out test samples.")
-        if spec.split.stratify and spec.split.n_strata > N_TRAIN_VAL:
-            raise ValueError("split.n_strata cannot exceed the training count.")
-        N_TEST: int = N_SAMPLES_REMAIN - N_TRAIN_VAL
-
-        logger.debug(f"{N_TRAIN_VAL} samples to be used for training/validation.")
-        logger.debug(f"{N_TEST} samples to be held-out for testing.")
-
-        if spec.split.stratify:
-            idx_train_local, idx_test_local = preparation.stratified_selection_with_remainder(
-                target=target_data[valid_idx],
-                n_strata=spec.split.n_strata,
-                n_total=N_TRAIN_VAL,
-                rng=rng,
-            )
-            idx_train_val = valid_idx[idx_train_local]
-            idx_test = valid_idx[idx_test_local]
-
-        else:
-            idx_train_val, idx_test = preparation.randomized_selection_with_remainder(
-                arr=valid_idx, N=N_TRAIN_VAL, rng=rng)
-
-        cv = KFold(n_splits=spec.split.n_folds, shuffle=True, random_state=spec.seed)
-
-    else: # Using pre-defined splits. Separate config validation.
-        predef_idx_train: NDArray = np.asarray(np.load(spec.split.train_indices))
-        predef_idx_val: list[NDArray] = preparation.load_predefined_validation_folds(
-            spec.split.validation_folds
-        )
-        predef_idx_test: NDArray = np.asarray(np.load(spec.split.test_indices))
-
-        preparation.validate_predefined_splits(
-            predef_idx_train,
-            predef_idx_val,
-            predef_idx_test,
-            TARGET_LENGTH,
-        )
-
-        idx_train_val = np.concatenate([predef_idx_train, *predef_idx_val])
-        idx_test = predef_idx_test
-
-        test_fold = np.full(len(idx_train_val), -1, dtype=int)
-        offset = len(predef_idx_train)
-
-        for fold_id, fold_val_idx in enumerate(predef_idx_val):
-            n_val = len(fold_val_idx)
-            test_fold[offset : offset + n_val] = fold_id
-            offset += n_val
-
-        cv = PredefinedSplit(test_fold=test_fold)
+    idx_train_val, idx_test, cv = preparation.prepare_splits(
+        spec.split, target_data, seed=spec.seed, rng=rng,
+    )
 
     time_end_prepare_splits:float = stage_clock()
 
@@ -223,14 +298,12 @@ def _execute(spec):
     )
 
     scoring = make_target_scorer(spec.search.scoring, spec.search.target_space)
-    use_distance_cache = spec.execution.distance_cache.enabled
     if not spec.execution.distance_cache.enabled and krr_backend == "nystrom":
         logger.warning(
             "Nyström backend is running without landmark distance caching; "
             "hyperparameter search will refit every candidate/fold through sklearn."
         )
 
-    task_couplings = spec.search.task_couplings if spec.model.mtl_mode == "coupled" else None
     time_end_training_preparation = stage_clock()
     search_clock = None
     if spec.search.paired_optimizer:
@@ -245,54 +318,15 @@ def _execute(spec):
         family_schedule=spec.search.family_schedule,
         kernel_family_cv=spec.search.kernel_family_cv,
         kernel_family_candidates=spec.search.kernel_family_candidates,
-        task_couplings=task_couplings,
-        alpha_bounds=spec.search.alpha_bounds,
-        gamma_bounds=spec.search.gamma_bounds,
-        n_iter_stage1=spec.search.random.stage1,
-        n_iter_stage2=spec.search.random.stage2,
-        n_iter_stage3=spec.search.random.stage3,
         scoring=scoring,
         cv=cv,
-        random_state=spec.search.seed if spec.search.seed is not None else spec.seed,
-        n_jobs=spec.execution.n_jobs,
-        random_search_blas_threads=spec.execution.blas_threads,
-        prefix="regressor__",
-        n_trials_bayesian=spec.search.bayesian.trials,
-        bayesian_timeout=spec.search.bayesian.timeout,
-        bayesian_patience=spec.search.bayesian.patience,
-        bayesian_batch_size=spec.search.bayesian.batch_size,
-        use_distance_cache=use_distance_cache,
-        distance_block_size=spec.execution.distance_cache.block_size,
-        distance_dtype=(spec.execution.distance_cache.dtype or spec.execution.dtype),
-        distance_cache_n_jobs=spec.execution.distance_cache.n_jobs,
-        distance_cache_memory_fraction=spec.execution.distance_cache.memory_fraction,
-        distance_cache_storage=spec.execution.distance_cache.storage,
-        gamma_prior_max_samples=spec.search.gamma_prior_max_samples,
-        cached_scoring_backend=spec.execution.backend,
-        pytorch_device=spec.execution.torch.device,
-        pytorch_devices=spec.execution.torch.devices,
-        pytorch_candidate_batch_size=spec.execution.torch.candidate_batch_size,
-        top_k_fraction=spec.search.top_k_fraction,
-        top_k_min_candidates=spec.search.top_k_min_candidates,
-        history_batch_size=spec.search.history_batch_size,
-        gamma_prior_decades=spec.search.gamma_prior_decades,
-        refine_decades=spec.search.refine_decades,
-        top_k_padding_decades=spec.search.top_k_padding_decades,
-        stage3_weight_concentration=spec.search.stage3_weight_concentration,
-        bayesian_refine_decades=spec.search.bayesian.refine_decades,
-        bayesian_rounds=spec.search.bayesian.rounds,
-        bayesian_recenter=spec.search.bayesian.recenter,
-        bayesian_reuse_observations=spec.search.bayesian.reuse_observations,
-        bayesian_weight_logit_radius=spec.search.bayesian.weight_logit_radius,
-        bayesian_min_delta_absolute=spec.search.bayesian.min_delta_absolute,
-        bayesian_min_delta_relative=spec.search.bayesian.min_delta_relative,
-        sampler_options=spec.search.bayesian.sampler.model_dump(),
         search_output_dir=spec.output.directory,
         stage_clock=stage_clock,
         search_context={"descriptor_ids": names, "kernel_types": kernel_types,
                         "kernel_products": spec.kernel_products, "split_seed": spec.seed, "optimizer_seed": spec.search.seed if spec.search.seed is not None else spec.seed,
                         "target_space": spec.search.target_space,
                         "search_config": spec.search.model_dump(mode="json")},
+        **_search_options(spec, bayesian_trials=spec.search.bayesian.trials),
     )
     from composite_krr.cv_memory import mark
     mark("evaluation")
@@ -311,86 +345,13 @@ def _execute(spec):
     logger.warning("Best CV %s (%s) %.7g", metric, spec.search.target_space, best_cv_score)
     logger.debug(f"Best hyperparameters: {search_result.best_params_}")
 
-    kernel_alignment_summary = None
-    kernel_alignment_timings = []
-    if spec.reporting.kernel_alignment.enabled:
-        from kernel_alignment import analyze_kernel_alignment
-        alignment_start = stage_clock()
-        alignment = analyze_kernel_alignment(
-            search_result.best_estimator_, X_train_val,
-            sample_indices=idx_train_val,
-            max_samples=spec.reporting.kernel_alignment.max_samples,
-            include_products=spec.reporting.kernel_alignment.include_products,
-            include_target=spec.reporting.kernel_alignment.include_target,
-            y=y_train_val if spec.reporting.kernel_alignment.include_target else None,
-            target_space=spec.reporting.kernel_alignment.target_space,
-            target_names=target.column_names,
-            random_state=spec.seed, output_dir=spec.output.directory,
-        )
-        alignment_end = stage_clock()
-        kernel_alignment_summary = {
-            key: alignment[key] for key in
-            ("method", "status", "n_available", "n_samples", "max_samples", "include_products", "include_target", "weighted")
-        }
-        kernel_alignment_summary.update(
-            report_path="kernel_alignment.json", elapsed_seconds=alignment_end - alignment_start,
-        )
-        if alignment["include_target"]:
-            kernel_alignment_summary["target_alignment"] = alignment["target_alignment"]
-        kernel_alignment_timings.append((alignment_start, alignment_end, "Post-Processing: Kernel Alignment"))
-        logger.warning("Kernel alignment: %d unweighted terms on %d/%d training/CV rows; status=%s",
-                       len(alignment["terms"]), alignment["n_samples"], alignment["n_available"], alignment["status"])
-
+    kernel_alignment_summary, kernel_alignment_timings = _report_alignment(
+        spec, search_result, X_train_val, y_train_val, idx_train_val, target.column_names, stage_clock,
+    )
     time_start_final_evaluation = stage_clock()
-    if len(idx_test) > 0:
-        y_pred, y_test, test_summary = predict_held_out(
-            search_result.best_estimator_, descriptors, target_data, idx_test,
-            spec.output.directory, batch_size=spec.execution.prediction_batch_size,
-        )
-
-        _, fold_std = postprocess.best_validation_mae_and_fold_std(
-            search_result=search_result,
-            scoring=scoring,
-            ddof=1)
-
-        logger.warning("CV fold SD %.6g", fold_std)
-        logger.warning(f"Held-out test MAE : {test_summary['mae']:.6g}")
-        logger.warning(f"Held-out test RMSE: {test_summary['rmse']:.6g}")
-        if len(test_summary["target_mae"]) > 1:
-            for target_index, (target_mae, target_rmse) in enumerate(
-                zip(test_summary["target_mae"], test_summary["target_rmse"]),
-                start=1,
-            ):
-                logger.warning(
-                    f"Held-out target {target_index} MAE/RMSE: "
-                    f"{target_mae:.6g} / {target_rmse:.6g}"
-                )
-
-
-        plot_true, plot_pred = diagnostic_plot_sample(
-            y_test, y_pred, max_samples=spec.reporting.plot_max_samples,
-        )
-        plot_label = (f" ({len(plot_true):,} of {len(y_test):,} held-out rows)"
-                      if len(plot_true) < len(y_test) else "")
-        postprocess.plot_yy(y_pred=plot_pred, y_true=plot_true, OUTPUT_DIR=spec.output.directory, title_suffix=plot_label)
-        postprocess.plot_error_histogram(y_pred=plot_pred, y_true=plot_true, bins=250, OUTPUT_DIR=spec.output.directory, title_suffix=plot_label)
-
-        final = search_result.best_estimator_   # TransformedTargetRegressor
-        reg = final.regressor_                  # fitted inner KRR estimator
-        model = getattr(reg, "model_", reg)
-
-        if hasattr(model, "dual_coef_"):
-            sample_weights = model.dual_coef_   # NumPy, shape (n_train, n_targets)
-            np.save(file=f"{spec.output.directory}/sample_weights.npy", arr=sample_weights)
-        elif hasattr(model, "dual_coef_tensor_"):
-            sample_weights = model.dual_coef_tensor_.detach().cpu().numpy()
-            np.save(file=f"{spec.output.directory}/sample_weights.npy", arr=sample_weights)
-
-        np.save(file=f"{spec.output.directory}/fold_val_idx.npy", arr=idx_train_val)
-        np.save(file=f"{spec.output.directory}/test_idx.npy", arr=idx_test)
-        np.save(file=f"{spec.output.directory}/gammas.npy", arr=search_result.best_params_["regressor__gammas"])
-        np.save(file=f"{spec.output.directory}/kernel_weights.npy", arr=search_result.best_params_["regressor__kernel_weights"])
-        np.save(file=f"{spec.output.directory}/alpha.npy", arr=search_result.best_params_["regressor__alpha"])
+    test_summary = _evaluate_held_out(
+        spec, search_result, scoring, descriptors, target_data, idx_train_val, idx_test,
+    )
 
     postprocess.plot_random_search_validation_error(
         search_result,
@@ -421,50 +382,7 @@ def _execute(spec):
             compute_dtype=spec.execution.dtype,
             scoring=scoring,
             cv=cv,
-            search_kwargs={
-                "task_couplings": task_couplings,
-                "alpha_bounds": spec.search.alpha_bounds,
-                "gamma_bounds": spec.search.gamma_bounds,
-                "n_iter_stage1": spec.search.random.stage1,
-                "n_iter_stage2": spec.search.random.stage2,
-                "n_iter_stage3": spec.search.random.stage3,
-                "random_state": spec.search.seed if spec.search.seed is not None else spec.seed,
-                "n_jobs": spec.execution.n_jobs,
-                "random_search_blas_threads": spec.execution.blas_threads,
-                "prefix": "regressor__",
-                "n_trials_bayesian": contribution_bayesian_trials,
-                "bayesian_timeout": spec.search.bayesian.timeout,
-                "bayesian_patience": spec.search.bayesian.patience,
-                "bayesian_batch_size": spec.search.bayesian.batch_size,
-                "use_distance_cache": use_distance_cache,
-                "distance_block_size": spec.execution.distance_cache.block_size,
-                "distance_dtype": (spec.execution.distance_cache.dtype or spec.execution.dtype),
-                "distance_cache_n_jobs": spec.execution.distance_cache.n_jobs,
-                "distance_cache_storage": spec.execution.distance_cache.storage,
-                "distance_cache_memory_fraction": (
-                    spec.execution.distance_cache.memory_fraction
-                ),
-                "gamma_prior_max_samples": spec.search.gamma_prior_max_samples,
-                "cached_scoring_backend": spec.execution.backend,
-                "pytorch_device": spec.execution.torch.device,
-                "pytorch_devices": spec.execution.torch.devices,
-                "pytorch_candidate_batch_size": spec.execution.torch.candidate_batch_size,
-                "top_k_fraction": spec.search.top_k_fraction,
-                "top_k_min_candidates": spec.search.top_k_min_candidates,
-                "history_batch_size": spec.search.history_batch_size,
-                "gamma_prior_decades": spec.search.gamma_prior_decades,
-                "refine_decades": spec.search.refine_decades,
-                "top_k_padding_decades": spec.search.top_k_padding_decades,
-                "stage3_weight_concentration": spec.search.stage3_weight_concentration,
-                "bayesian_refine_decades": spec.search.bayesian.refine_decades,
-                "bayesian_rounds": spec.search.bayesian.rounds,
-                "bayesian_recenter": spec.search.bayesian.recenter,
-                "bayesian_reuse_observations": spec.search.bayesian.reuse_observations,
-                "bayesian_weight_logit_radius": spec.search.bayesian.weight_logit_radius,
-                "bayesian_min_delta_absolute": spec.search.bayesian.min_delta_absolute,
-                "bayesian_min_delta_relative": spec.search.bayesian.min_delta_relative,
-                "sampler_options": spec.search.bayesian.sampler.model_dump(),
-            },
+            search_kwargs=_search_options(spec, bayesian_trials=contribution_bayesian_trials),
             krr_backend=krr_backend,
             nystrom_kwargs={
                 "nystrom_n_landmarks": spec.model.nystrom.n_landmarks,
@@ -496,7 +414,7 @@ def _execute(spec):
         (time_0, time_end_initialization, "Initialization and Config Validation"),
         (time_start_prepare_descriptor, time_end_prepare_target, "Descriptor/Target Preparation"),
         *training_timings,
-        (time_start_postprocessing, alignment_start if kernel_alignment_timings else time_start_final_evaluation,
+        (time_start_postprocessing, kernel_alignment_timings[0][0] if kernel_alignment_timings else time_start_final_evaluation,
          "Post-Processing: Search Summary"),
         *kernel_alignment_timings,
         (time_start_final_evaluation, time_end_postprocessing_plots, "Post-Processing: Final Model Evaluation"),
