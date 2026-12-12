@@ -15,7 +15,7 @@ from composite_krr.backends.torch_runtime import require_torch
 from g1 import FoldCholeskyError, _contract, _fold_scale, _starts, evaluate
 from g3 import PRUNE_WEIGHT, expand
 from composite_krr.data.readout import ReadoutInverse
-from postprocess import attach_random_search_history
+from composite_krr.reporting.history import attach_random_search_history
 
 logger = logging.getLogger("search")
 

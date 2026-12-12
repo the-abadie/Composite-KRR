@@ -9,8 +9,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
+from composite_krr.config.legacy import (
+    ALLOWED_FIELDS,
+    PREDEFINED_FIELDS,
+    from_flat,
+    to_flat,
+)
 from composite_krr.config.schema import RunConfig
-from composite_krr.config.legacy import PREDEFINED_FIELDS, ALLOWED_FIELDS, from_flat, to_flat
+from composite_krr.execution import RunExecution
+from composite_krr.execution import write_immutable as write_immutable
 
 
 def _object(pairs):
@@ -35,17 +42,6 @@ def parse_assignment(value: str) -> tuple[str, Any]:
     if not separator or not all(part.isidentifier() for part in key.split(".")):
         raise ValueError(f"Expected field.path=JSON, got {value!r}")
     return key, parse_json(raw)
-
-
-def write_immutable(path: Path, text: str) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with path.open("x") as handle:
-            handle.write(text)
-    except FileExistsError:
-        if path.read_text() != text:
-            raise FileExistsError(f"Refusing to replace different configuration: {path}") from None
 
 
 @dataclass(frozen=True)
@@ -192,20 +188,9 @@ class KRRConfig:
         return hashlib.sha256(self.canonical_json().encode()).hexdigest()
 
 
-@dataclass(frozen=True)
-class RunExecution:
-    returncode: int
-    output_dir: Path
-    config_sha256: str
-
-    @property
-    def output_directory(self):
-        return self.output_dir
-
-
 def run(configuration: KRRConfig) -> RunExecution:
     """Execute with an explicit configuration; no generated Python or global config imports."""
-    from runner import run as execute
+    from composite_krr.runner import run as execute
     return execute(configuration)
 
 

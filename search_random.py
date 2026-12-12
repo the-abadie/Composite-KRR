@@ -6,7 +6,7 @@ from time import perf_counter
 
 import numpy as np
 import logging
-from utilities import time_dif
+from composite_krr.reporting.logging_utils import time_dif
 from scipy.stats import loguniform
 from sklearn.base import clone
 from sklearn.model_selection import ParameterSampler, RandomizedSearchCV
@@ -48,7 +48,7 @@ from nystrom_cache import (
     nystrom_cache_to_pytorch,
 )
 from composite_krr.kernels.functions import UnsupportedDistanceKernelError
-from postprocess import (
+from composite_krr.reporting.history import (
     attach_random_search_history,
     combined_random_search_history,
     log_random_search_improvements,

@@ -16,7 +16,7 @@ from cached_scoring import (
 from kernel_cache import extract_regressor
 from composite_krr.kernels.mixing import kernel_term_count
 from nystrom_cache import is_nystrom_distance_cache, nystrom_cache_to_pytorch
-from postprocess import bayesian_search_history
+from composite_krr.reporting.history import bayesian_search_history
 
 logger = logging.getLogger("search")
 

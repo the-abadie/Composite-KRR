@@ -125,7 +125,7 @@ def save_cv_readouts(cache, output_dir):
     import hashlib
     import json
     from pathlib import Path
-    from run_artifacts import fitted_target_record
+    from composite_krr.reporting.artifacts import fitted_target_record
     from composite_krr.config.resolution import write_immutable
 
     rows = []

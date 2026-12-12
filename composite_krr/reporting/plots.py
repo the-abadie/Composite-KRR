@@ -1,0 +1,208 @@
+"""Headless plots for the recorded search and final predictions."""
+import matplotlib
+
+matplotlib.use("Agg")
+
+
+import matplotlib.pyplot as plt
+import numpy as np
+from numpy.typing import NDArray
+
+from composite_krr.data.target_arrays import align_targets_for_scoring
+
+from .history import combined_random_search_history, offset_bayesian_search_history
+from .metrics import validation_metric_label
+
+
+def _annotate_stage_boundaries(ax, history: list[dict]) -> None:
+    current_stage = history[0]["stage"]
+    stage_start = history[0]["iteration"]
+
+    for previous, current in zip(history, history[1:]):
+        if current["stage"] == current_stage:
+            continue
+
+        stage_end = previous["iteration"]
+        boundary = stage_end + 0.5
+        ax.axvline(boundary, color="0.45", linestyle="--", linewidth=1, alpha=0.6)
+        _add_stage_label(ax, current_stage, stage_start, stage_end)
+
+        current_stage = current["stage"]
+        stage_start = current["iteration"]
+
+    _add_stage_label(ax, current_stage, stage_start, history[-1]["iteration"])
+
+
+def _add_stage_label(ax, stage_name: str, start: int, end: int) -> None:
+    ax.text(
+        (start + end) / 2,
+        0.98,
+        stage_name,
+        transform=ax.get_xaxis_transform(),
+        ha="center",
+        va="top",
+        fontsize=9,
+        color="0.25",
+    )
+
+
+def plot_random_search_validation_error(
+    search_result,
+    OUTPUT_DIR:str,
+    scoring: str | None = None,
+):
+    history = search_result.random_search_history_
+    if not history:
+        raise ValueError("No random search history is available to plot.")
+    bayesian_history = search_result.bayesian_search_history_
+    if getattr(search_result, "ordered_stages", ()):
+        history = combined_random_search_history(search_result.ordered_stages)
+        for record in history:
+            if record["stage"].startswith("Kernel family:"):
+                record["stage"] = "Screen"
+        bayesian_history = []
+    plot_history = history + bayesian_history
+
+    matplotlib.use("Agg")
+
+    improvements = [
+        record
+        for record in history
+        if record["improved"] and np.isfinite(record["best_validation_error"])
+    ]
+    if not improvements:
+        raise ValueError("No random search improvements are available to plot.")
+
+    iterations = [record["iteration"] for record in improvements]
+    best_validation_errors = [
+        record["best_validation_error"] for record in improvements
+    ]
+    random_line_iterations = list(iterations)
+    random_line_errors = list(best_validation_errors)
+    if random_line_iterations[-1] != history[-1]["iteration"]:
+        random_line_iterations.append(history[-1]["iteration"])
+        random_line_errors.append(history[-1]["best_validation_error"])
+    y_label = validation_metric_label(scoring)
+
+    fig, ax = plt.subplots(figsize=(10, 5.5))
+    random_line = ax.plot(
+        random_line_iterations,
+        random_line_errors,
+        linewidth=2,
+        label=f"Best {y_label.lower()}",
+    )[0]
+    ax.scatter(
+        iterations,
+        best_validation_errors,
+        s=42,
+        color=random_line.get_color(),
+        zorder=3,
+    )
+
+    if bayesian_history:
+        bayesian_iterations = [history[-1]["iteration"]]
+        bayesian_validation_errors = [history[-1]["best_validation_error"]]
+        bayesian_iterations.extend(
+            record["iteration"] for record in bayesian_history
+        )
+        bayesian_validation_errors.extend(
+            record["best_validation_error"] for record in bayesian_history
+        )
+        ax.plot(
+            bayesian_iterations,
+            bayesian_validation_errors,
+            marker="o",
+            markersize=3,
+            linewidth=1,
+            alpha=0.75,
+            label=f"Bayesian best {y_label.lower()}",
+        )
+
+    coupling_stage = getattr(search_result, "coupling_stage", None)
+    if coupling_stage is not None:
+        previous = plot_history[-1]
+        coupling_history = offset_bayesian_search_history(
+            coupling_stage.search_history_, iteration_offset=previous["iteration"],
+            initial_best_score=previous["best_mean_test_score"],
+            initial_best_validation_error=previous["best_validation_error"],
+            stage_name="Task coupling",
+        )
+        ax.plot([previous["iteration"], *[row["iteration"] for row in coupling_history]],
+                [previous["best_validation_error"], *[row["best_validation_error"] for row in coupling_history]],
+                marker="o", linewidth=1, label=f"Coupling best {y_label.lower()}")
+        plot_history += coupling_history
+    ax.set_xlim(0.5, plot_history[-1]["iteration"] + 0.5)
+    _annotate_stage_boundaries(ax, plot_history)
+    ax.set_title("Search Validation Error")
+    ax.set_xlabel("Search iteration")
+    ax.set_ylabel(y_label)
+    ax.grid(True, alpha=0.25)
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(f"{OUTPUT_DIR}/plot-loss.png", dpi=300)
+    plt.close(fig)
+
+
+
+def plot_yy(y_pred:NDArray, y_true:NDArray, OUTPUT_DIR:str, *, title_suffix="") -> None:
+    y_true_aligned, y_pred_aligned = align_targets_for_scoring(y_true, y_pred)
+    y_true_flat = np.asarray(y_true_aligned, dtype=float).reshape(-1)
+    y_pred_flat = np.asarray(y_pred_aligned, dtype=float).reshape(-1)
+
+    plot_min = min(np.min(y_true_flat), np.min(y_pred_flat))
+    plot_max = max(np.max(y_true_flat), np.max(y_pred_flat))
+    fig, ax = plt.subplots()
+    ax.scatter(y_true_flat, y_pred_flat, s=2, color="goldenrod", label="Predictions")
+    ax.plot([plot_min, plot_max], [plot_min, plot_max], color="black", linestyle=":", label="y = x")
+    ax.legend()
+    ax.set_xlabel("True Target Value")
+    ax.set_ylabel("CKRR Prediction")
+    ax.set_title("Target Values Versus CKRR Predictions" + title_suffix)
+    fig.savefig(f"{OUTPUT_DIR}/plot-yy.png", dpi=300, bbox_inches="tight")
+    plt.close(fig)
+
+
+def plot_error_histogram(y_pred: NDArray, y_true: NDArray, bins, OUTPUT_DIR:str, *, title_suffix=""):
+    y_true_aligned, y_pred_aligned = align_targets_for_scoring(y_true, y_pred)
+    y_pred = np.asarray(y_pred_aligned, dtype=float).reshape(-1)
+    y_true = np.asarray(y_true_aligned, dtype=float).reshape(-1)
+    if len(y_pred) == 0:
+        raise ValueError("Cannot generate an error histogram with zero samples.")
+    if bins <= 0:
+        raise ValueError(f"bins must be positive, got {bins}.")
+
+    errors = y_pred - y_true
+    error_mean = float(np.mean(errors))
+    error_std = float(np.std(errors))
+
+    fig, ax = plt.subplots(figsize=(7, 5))
+    ax.hist(
+        errors,
+        bins=bins,
+        density=True,
+        alpha=0.65,
+        color="steelblue",
+        edgecolor="white",
+        label="Prediction errors",
+    )
+
+    x = np.linspace(np.min(errors), np.max(errors), 300)
+    normal_pdf = (
+        np.exp(-0.5 * ((x - error_mean) / error_std) ** 2)
+        / (error_std * np.sqrt(2.0 * np.pi)))
+
+    ax.plot(
+        x,
+        normal_pdf,
+        color="black",
+        linewidth=2,
+        label=f"Normal fit (mu={error_mean:.3g}, sigma={error_std:.3g})")
+
+    ax.axvline(0.0, color="red", linestyle=":", linewidth=1)
+    ax.set_xlabel("Prediction Error (y_pred - y_true)")
+    ax.set_ylabel("Density")
+    ax.set_title("Prediction Error Distribution" + title_suffix)
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(f"{OUTPUT_DIR}/plot-error_histogram.png", dpi=300, bbox_inches="tight")
+    plt.close(fig)
