@@ -20,7 +20,7 @@ class RecenteredSearchTests(unittest.TestCase):
             calls.append(kwargs)
             params=start|{'alpha':2. if len(calls)==1 else 3.}
             return BayesianSearchResult(None,None,params,-1.,np.array([-1.]*3),[])
-        with patch('search_random.fit_bayesian_search',side_effect=fake):
+        with patch('composite_krr.search.stages.fit_bayesian_search',side_effect=fake):
             _fit_bayesian_rounds(None,None,None,initial_params=start,initial_score=-2.,
                 n_components=1,alpha_bounds=(1e-9,100.),gamma_bounds=[(1e-9,100.)],
                 rounds=2,recenter=False,refine_decades=1.,n_trials=4,prefix='',random_state=12,
@@ -57,7 +57,7 @@ class RecenteredSearchTests(unittest.TestCase):
             result=BayesianSearchResult(object(),None,params,score,np.array([score]*3),
                 [dict(iteration=i+1,mean_test_score=score) for i in range(kwargs['n_trials'])])
             returned.append((kwargs,result));return result
-        with patch('search_random.fit_bayesian_search',side_effect=fake):
+        with patch('composite_krr.search.stages.fit_bayesian_search',side_effect=fake):
             result=_fit_bayesian_rounds(None,None,None,**options)
         self.assertEqual([c['n_trials'] for c,r in returned],[4,3,3])
         self.assertEqual([c['initial_params']['alpha'] for c,r in returned],[1.,2.,2.])
@@ -71,8 +71,8 @@ class RecenteredSearchTests(unittest.TestCase):
     def test_timeout_is_shared_across_rounds(self):
         params={'alpha':1.,'gammas':[1.], 'kernel_weights':[1.]}
         result=BayesianSearchResult(None,None,params,-1.,np.array([-1.]),[])
-        with patch('search_random.perf_counter',side_effect=[0.,.2,.4,1.2]), \
-             patch('search_random.fit_bayesian_search',return_value=result) as fit:
+        with patch('composite_krr.search.stages.perf_counter',side_effect=[0.,.2,.4,1.2]), \
+             patch('composite_krr.search.stages.fit_bayesian_search',return_value=result) as fit:
             _fit_bayesian_rounds(None,None,None,initial_params=params,initial_score=-1.,
                 n_components=1,alpha_bounds=(1e-9,100.),gamma_bounds=[(1e-9,100.)],
                 rounds=3,refine_decades=1.,n_trials=9,prefix='',random_state=1,

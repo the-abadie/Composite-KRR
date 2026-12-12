@@ -15,7 +15,7 @@ from scipy.stats import qmc
 
 from composite_krr.backends.packed_distances import PackedDistances
 from composite_krr.cv.memory import compute_matrix, enabled, slabs
-from composite_krr.search_profile import SearchProfile
+from composite_krr.search.profile import SearchProfile
 from composite_krr.backends.torch_runtime import require_torch
 from composite_krr.reporting.history import attach_random_search_history
 from composite_krr.backends.torch_prediction import composite_kernel_from_distances_pytorch

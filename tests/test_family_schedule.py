@@ -60,7 +60,7 @@ class ScheduleTests(unittest.TestCase):
             refs.extend(weakref.ref(d) for fold in cache.folds for d in fold.train_distances)
             return cache
 
-        with TemporaryDirectory() as out, patch("search_random.build_distance_cache", tracked):
+        with TemporaryDirectory() as out, patch("composite_krr.search.cache.build_distance_cache", tracked):
             result = staged_random_search_cv(model, X, f.y, search_output_dir=out, **opts)
             events = fixtures.read_events(Path(out) / "search_history.jsonl")
         trials = [e for e in events if e["event"] == "trial"]

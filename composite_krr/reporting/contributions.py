@@ -8,7 +8,7 @@ from sklearn.compose import TransformedTargetRegressor
 import composite_krr.data.preprocessing as preprocess
 from composite_krr.estimators.factory import make_composite_krr_regressor
 from composite_krr.kernels.mixing import resolve_kernel_products
-from search_random import staged_random_search_cv
+from composite_krr.search.orchestration import staged_random_search_cv
 
 from .metrics import summarize_kernel_contribution_results
 

@@ -48,7 +48,7 @@ def search_options(spec, *, bayesian_trials):
 
 def fit_search(spec, estimator, X_train_val, y_train_val, cv, scoring, stage_clock):
     """Pass only training rows and the inner folds into model selection."""
-    from search_random import staged_random_search_cv
+    from composite_krr.search.orchestration import staged_random_search_cv
 
     names = [d.id for d in spec.descriptors]
     kernel_types = [d.kernel for d in spec.descriptors]

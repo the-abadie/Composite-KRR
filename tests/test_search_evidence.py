@@ -134,7 +134,7 @@ class SearchEvidenceTests(unittest.TestCase):
                 if calls == 2:
                     raise RuntimeError('simulated interrupted batch')
                 return np.array([[-.2, -.3, -.4], [np.nan, -.2, -.3]])
-            with patch('search_random.score_candidates_from_cache', side_effect=score):
+            with patch('composite_krr.search.random.score_candidates_from_cache', side_effect=score):
                 with self.assertRaisesRegex(RuntimeError, 'interrupted'):
                     staged_random_search_cv(self.estimator(), self.X, self.y,
                                            search_output_dir=directory, **self.options())
@@ -154,8 +154,8 @@ class SearchEvidenceTests(unittest.TestCase):
             self.assertEqual(summary['error']['type'], 'RuntimeError')
 
     def test_bayesian_exceptions_preserve_attempted_parameters(self):
-        for batch_size, target in ((1, 'search_bayes.score_estimator_params_from_cache'),
-                                   (2, 'search_bayes._score_bayesian_param_batch')):
+        for batch_size, target in ((1, 'composite_krr.search.bayesian.score_estimator_params_from_cache'),
+                                   (2, 'composite_krr.search.bayesian_batches._score_bayesian_param_batch')):
             with self.subTest(batch_size=batch_size), TemporaryDirectory() as directory:
                 with patch(target, side_effect=RuntimeError('simulated Bayesian interruption')):
                     with self.assertRaisesRegex(RuntimeError, 'Bayesian interruption'):
@@ -189,7 +189,10 @@ class SearchEvidenceTests(unittest.TestCase):
                     value = -1. + count * .01
                     count += 1
                     return np.array([value, value, value])
-                with SearchJournal(directory, settings={}) as journal, patch('search_bayes.cross_val_score', side_effect=score):
+                module = "bayesian" if batch_size == 1 else "bayesian_batches"
+                with SearchJournal(directory, settings={}) as journal, patch(
+                    f"composite_krr.search.{module}.cross_val_score", side_effect=score
+                ):
                     result = fit_bayesian_search(self.estimator(), self.X, self.y,
                         n_components=2, alpha_bounds=(1e-6, .1), gamma_bounds=[(1e-6, 100.)] * 2,
                         kernel_weight_bounds=(0., 1.), initial_params={'regressor__alpha': .01,

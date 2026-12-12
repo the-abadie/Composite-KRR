@@ -68,7 +68,7 @@ class SameRunObservationTests(unittest.TestCase):
 
     def test_patience_counts_only_new_evaluations_and_keeps_the_observed_best(self):
         fixture=fixtures.SearchEvidenceTests();fixture.setUp()
-        with TemporaryDirectory() as directory,patch('search_bayes.score_estimator_params_from_cache',
+        with TemporaryDirectory() as directory,patch('composite_krr.search.bayesian.score_estimator_params_from_cache',
                 return_value=np.array([-1e6]*3)) as score:
             result=staged_random_search_cv(fixture.estimator(),fixture.X,fixture.y,
                 search_output_dir=directory,**(fixture.options()|{'bayesian_reuse_observations':True,
@@ -84,7 +84,7 @@ class SameRunObservationTests(unittest.TestCase):
 
     def test_rounds_reuse_only_new_prior_round_evaluations(self):
         fixture=fixtures.SearchEvidenceTests();fixture.setUp()
-        with TemporaryDirectory() as directory,patch('search_bayes.score_estimator_params_from_cache',
+        with TemporaryDirectory() as directory,patch('composite_krr.search.bayesian.score_estimator_params_from_cache',
                 return_value=np.array([-1e6]*3)):
             result=staged_random_search_cv(fixture.estimator(),fixture.X,fixture.y,
                 search_output_dir=directory,**(fixture.options()|{'bayesian_reuse_observations':True,

@@ -36,7 +36,7 @@ class KernelFamilyTests(unittest.TestCase):
 
         options = fixture.options() | dict(kernel_family_cv=True, n_trials_bayesian=28,
                                            kernel_family_candidates=ALL_FAMILIES)
-        with patch("search_random.build_distance_cache", new=track_cache):
+        with patch("composite_krr.search.cache.build_distance_cache", new=track_cache):
             staged_random_search_cv(fixture.estimator(), fixture.X, fixture.y, **options)
         self.assertEqual(built, [["first", "second"], ["first"], ["second"]])
 
