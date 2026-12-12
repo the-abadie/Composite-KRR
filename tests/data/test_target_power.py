@@ -135,9 +135,22 @@ class TargetPowerTests(unittest.TestCase):
                 "search": {"random": {"stage1": 2, "stage2": 2, "stage3": 0},
                            "bayesian": {"trials": 0}, "alpha_bounds": [.1, 1.], "gamma_bounds": [.01, 1.]},
                 "execution": {"n_jobs": 1, "distance_cache": {"n_jobs": 1}},
+                "reporting": {"save_model": True, "kernel_alignment": {"enabled": True, "include_target": True}},
                 "output": {"directory": str(root / "out")}, "verbosity": 0})
             run(config)
             metrics = json.loads((root / "out/run_metrics.json").read_text())
+            import pickle
+
+            self.assertFalse(list((root / "out").glob("*.png")))
+            self.assertEqual(metrics["held_out_evaluation"]["plot_rows"], 0)
+            self.assertIn("kernel_target_alignment.csv", metrics["artifacts"])
+            self.assertIn("model.pkl", metrics["artifacts"])
+            model = pickle.loads((root / "out/model.pkl").read_bytes())["estimator"]
+            test = np.load(root / "out/test_idx.npy")
+            X = np.empty((len(test), 1), dtype=object)
+            X[:, 0] = list(self.features[test])
+            predicted = model.predict(X)
+            np.testing.assert_allclose(predicted.ravel(), np.load(root / "out/y_predictions.npy").ravel())
             train = np.load(root / "out/fold_val_idx.npy")
             fitted = make_target_preprocessor("boxcox_standard").fit(self.positive[train, :1])
             record = metrics["target_transform"]

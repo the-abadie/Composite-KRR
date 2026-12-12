@@ -377,6 +377,10 @@ class KernelAlignmentConfig(ConfigModel):
 
 
 class ReportingConfig(ConfigModel):
+    render_plots: bool = Field(default=False, exclude_if=lambda v: not v,
+        description="Render diagnostic PNGs at fit time. Numerical evidence is always retained.")
+    save_model: bool = Field(default=False, exclude_if=lambda v: not v,
+        description="Export the complete fitted estimator for trusted, same-environment inference.")
     memory_profile: bool = Field(default=False, exclude_if=lambda v: not v,
         description="Record G4 CUDA interval peaks and cache transfer bytes in runtime.cv_memory.")
     search_profile: bool = Field(default=False, exclude_if=lambda v: not v,

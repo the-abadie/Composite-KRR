@@ -65,7 +65,7 @@ def centered_kernel_alignment(left, right):
 def analyze_kernel_alignment(
     estimator, X, *, sample_indices=None, max_samples=1000,
     include_products=True, random_state=0, output_dir=None,
-    y=None, include_target=False, target_space="original", target_names=None,
+    y=None, include_target=False, target_space="original", target_names=None, render_plots=True,
 ):
     """Analyze fitted CKRR geometry on a deterministic subset of supplied rows.
 
@@ -202,7 +202,7 @@ def analyze_kernel_alignment(
     for warning in report["warnings"]:
         logger.warning(warning)
     if output_dir is not None:
-        _write_artifacts(report, output_dir)
+        _write_artifacts(report, output_dir, render_plots=render_plots)
     return report
 
 
@@ -261,7 +261,7 @@ def _prepare_targets(estimator, y, n_rows, selected, target_space, target_names)
     }
 
 
-def _write_artifacts(report, output_dir):
+def _write_artifacts(report, output_dir, *, render_plots=True):
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
     (output / ARTIFACT_NAMES[0]).write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
@@ -271,8 +271,9 @@ def _write_artifacts(report, output_dir):
         for name, row in zip(report["labels"], report["alignment"]):
             writer.writerow([name, *row])
     np.save(output / ARTIFACT_NAMES[3], np.asarray(report["sample_indices"], dtype=np.int64))
-    _plot_alignment(report["alignment"], report["labels"], report["labels"],
-                    "Centered kernel alignment", report["n_samples"], output / ARTIFACT_NAMES[2])
+    if render_plots:
+        _plot_alignment(report["alignment"], report["labels"], report["labels"],
+                        "Centered kernel alignment", report["n_samples"], output / ARTIFACT_NAMES[2])
     if report["include_target"]:
         target = report["target_alignment"]
         with (output / TARGET_ARTIFACT_NAMES[0]).open("w", newline="") as handle:
@@ -280,9 +281,10 @@ def _write_artifacts(report, output_dir):
             writer.writerow(["kernel", *target["target_names"]])
             for label, row in zip(report["labels"], target["alignment"]):
                 writer.writerow([label, *row])
-        _plot_alignment(target["alignment"], report["labels"], target["target_names"],
-                        f"Kernel–target alignment ({target['target_space']})",
-                        report["n_samples"], output / TARGET_ARTIFACT_NAMES[1])
+        if render_plots:
+            _plot_alignment(target["alignment"], report["labels"], target["target_names"],
+                            f"Kernel–target alignment ({target['target_space']})",
+                            report["n_samples"], output / TARGET_ARTIFACT_NAMES[1])
 
 
 def _plot_alignment(matrix, row_labels, column_labels, title, n_samples, path):

@@ -211,7 +211,7 @@ class AlignmentRunTests(unittest.TestCase):
                 config = json.loads(json.dumps(common))
                 config["output"] = {"directory": mode}
                 if mode != "disabled":
-                    config["reporting"] = {"kernel_alignment": {
+                    config["reporting"] = {"render_plots": True, "kernel_alignment": {
                         "enabled": True, "max_samples": 7, "include_products": mode == "exact",
                         "include_target": mode != "pairwise_only",
                         "target_space": "transformed" if mode == "nystrom" else "original",

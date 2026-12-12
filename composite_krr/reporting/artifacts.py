@@ -128,8 +128,8 @@ def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
               "warmup": warmup, "training_stage_seconds": stage_timings,
               "held_out_evaluation": {"prediction_batch_size": spec.execution.prediction_batch_size,
                                       "metric_rows": len(idx_test), "prediction_rows": len(idx_test),
-                                      "plot_rows": min(len(idx_test), spec.reporting.plot_max_samples),
-                                      "plot_sampling": "deterministic evenly spaced rows"},
+                                      "plot_rows": min(len(idx_test), spec.reporting.plot_max_samples) if spec.reporting.render_plots else 0,
+                                      "plot_sampling": "deterministic evenly spaced rows" if spec.reporting.render_plots else None},
               "descriptor_blocks": blocks, "target": array_record(spec.target.path),
               "runtime": runtime,
               "artifacts": {name: array_record(output / name) for name in
@@ -202,6 +202,8 @@ def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
         report["kernel_alignment"] = kernel_alignment
         alignment_artifacts = ARTIFACT_NAMES + (TARGET_ARTIFACT_NAMES if kernel_alignment.get("include_target") else ())
         for name in alignment_artifacts:
+            if name.endswith(".png") and not spec.reporting.render_plots:
+                continue
             path = output / name
             report["artifacts"][name] = array_record(path) if path.suffix == ".npy" else file_record(path)
     baseline = getattr(regressor, "linear_baseline_", None)
@@ -212,4 +214,15 @@ def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
         for name, array in zip(("linear_baseline_coefficients.npy", "linear_baseline_intercept.npy"), baseline):
             np.save(output / name, array)
             report["artifacts"][name] = array_record(output / name)
+    if spec.reporting.save_model:
+        import pickle
+
+        # A failed serialization must not leave a completion marker. Never
+        # unpickle these objects during verification, indexing or plotting.
+        model_path = output / "model.pkl"
+        with model_path.open("xb") as stream:
+            pickle.dump({"estimator": search_result.best_estimator_,
+                         "configuration": spec.model_dump(mode="json"),
+                         "target_names": target_names}, stream, protocol=5)
+        report["artifacts"][model_path.name] = file_record(model_path)
     write_immutable(output / "run_metrics.json", json.dumps(report, indent=2, default=json_value, allow_nan=False) + "\n")

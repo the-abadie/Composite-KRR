@@ -25,6 +25,7 @@ def report_alignment(spec, search_result, X_train_val, y_train_val, idx_train_va
             target_space=spec.reporting.kernel_alignment.target_space,
             target_names=target_names,
             random_state=spec.seed, output_dir=spec.output.directory,
+            render_plots=spec.reporting.render_plots,
         )
         alignment_end = stage_clock()
         kernel_alignment_summary = {
@@ -68,13 +69,14 @@ def evaluate_held_out(spec, search_result, scoring, descriptors, target_data, id
                 f"{target_mae:.6g} / {target_rmse:.6g}"
             )
 
-    plot_true, plot_pred = diagnostic_plot_sample(
-        y_test, y_pred, max_samples=spec.reporting.plot_max_samples,
-    )
-    plot_label = (f" ({len(plot_true):,} of {len(y_test):,} held-out rows)"
-                  if len(plot_true) < len(y_test) else "")
-    plots.plot_yy(y_pred=plot_pred, y_true=plot_true, OUTPUT_DIR=spec.output.directory, title_suffix=plot_label)
-    plots.plot_error_histogram(y_pred=plot_pred, y_true=plot_true, bins=250, OUTPUT_DIR=spec.output.directory, title_suffix=plot_label)
+    if spec.reporting.render_plots:
+        plot_true, plot_pred = diagnostic_plot_sample(
+            y_test, y_pred, max_samples=spec.reporting.plot_max_samples,
+        )
+        plot_label = (f" ({len(plot_true):,} of {len(y_test):,} held-out rows)"
+                      if len(plot_true) < len(y_test) else "")
+        plots.plot_yy(y_pred=plot_pred, y_true=plot_true, OUTPUT_DIR=spec.output.directory, title_suffix=plot_label)
+        plots.plot_error_histogram(y_pred=plot_pred, y_true=plot_true, bins=250, OUTPUT_DIR=spec.output.directory, title_suffix=plot_label)
 
     final = search_result.best_estimator_   # TransformedTargetRegressor
     reg = final.regressor_                  # fitted inner KRR estimator

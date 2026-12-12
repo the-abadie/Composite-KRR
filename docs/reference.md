@@ -186,7 +186,9 @@ The output directory receives:
 | `kernel_target_alignment.png` | Optional term-by-target heatmap, with undefined entries in gray. |
 
 `run_metrics.json` includes an alignment summary and elapsed seconds, plus SHA-256
-records for all four core artifacts and both target artifacts when enabled.
+records for the artifacts actually written. Set `reporting.render_plots` to true
+to include the PNGs in a configured fit. The standalone alignment function
+keeps its `render_plots=True` default.
 Its alignment summary also includes the target scores, names, and target space.
 The JSON report uses schema version 2; the existing square `alignment` matrix and
 pairwise CSV layout are preserved. Optional scores live in the JSON
@@ -1060,7 +1062,7 @@ bounds Torch kernel construction. Exact training still uses dense matrices.
 Every held-out row is saved in `y_predictions.npy` and `y_true.npy`, in
 `test_idx.npy` order. MAE, RMSE, their per-target values, and absolute-error
 standard deviation are accumulated in float64 over the complete test set.
-Diagnostic scatter/histogram plots use at most `reporting.plot_max_samples`
+If `reporting.render_plots` is enabled, diagnostic scatter and histogram plots use at most `reporting.plot_max_samples`
 evenly spaced test rows (default 20000); sampled plots are labeled. The metric,
 prediction, and plot row counts are recorded in `run_metrics.json`. NPZ targets
 cannot be memory-mapped and are still loaded in memory.
@@ -1493,3 +1495,29 @@ For a sweep, define the matrix and per-run overrides in
 [experiments](../../experiments/docs/reference.md#packed-jobs-arrays-and-krr-sweeps).
 Use a distinct output directory for each run. Finalize completed studies
 through the [reporting workflow](../../reports/README.md#source-of-truth).
+
+## Inference export
+
+The default research record includes predictions and fit parameters. For
+reuse with new samples, enable `reporting.save_model` before fitting. The
+engine writes and hashes `model.pkl` before publishing `run_metrics.json`.
+It contains the fitted estimator, including its fitted transformations,
+the resolved configuration and target names. For a compact run, use
+[the extraction command](../../reports/README.md#run-records).
+
+Load only a trusted, verified file, in the matching Python, package and
+backend environment. Pickle can execute code. Loaders for catalog generation
+and plots never unpickle models. Supply the same sample-by-descriptor object
+matrix as at training, including the same descriptor ordering and widths.
+Descriptor banks and descriptor generation remain separate inputs.
+
+```python
+import pickle
+from pathlib import Path
+
+bundle = pickle.loads(Path("model.pkl").read_bytes())
+predictions = bundle["estimator"].predict(X)
+```
+
+Keep the exact environment and required accelerator available. Historical
+runs without this opt-in file cannot be assumed to contain a complete estimator.

@@ -80,6 +80,15 @@ the original protocol and seeds.
 - [Multi-target learning](docs/reference.md#multi-target-learning) covers
   shared splits, target transforms and per-task metrics.
 
+## Fit outputs
+
+A native fit writes full numerical evidence, predictions, split indices, metrics
+and a log. New structured plans use [compact finalization](../reports/README.md#run-records)
+after scientific verification. Set `reporting.render_plots` to true for immediate
+PNGs or generate selected figures later. Set `reporting.save_model` to true
+only when you need the [fitted estimator](docs/reference.md#inference-export)
+for inference. Both flags default to false.
+
 ## Kernel alignment analysis
 
 For new studies enable both `reporting.kernel_alignment.enabled` and

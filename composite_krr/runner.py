@@ -122,10 +122,11 @@ def _execute(spec):
         spec, search_result, scoring, descriptors, target_data, idx_train_val, idx_test,
     )
 
-    plots.plot_random_search_validation_error(
-        search_result,
-        scoring=scoring,
-        OUTPUT_DIR=spec.output.directory)
+    if spec.reporting.render_plots:
+        plots.plot_random_search_validation_error(
+            search_result,
+            scoring=scoring,
+            OUTPUT_DIR=spec.output.directory)
     time_end_postprocessing_plots = stage_clock()
 
     kernel_contribution_timings = report_contributions(
