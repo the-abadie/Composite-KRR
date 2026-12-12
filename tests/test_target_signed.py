@@ -13,7 +13,7 @@ from sklearn.model_selection import cross_val_score
 from cached_scoring import score_estimator_params_from_cache
 from preprocess import make_target_preprocessor
 from run_config import KRRConfig, run
-import test_target_power as power_tests
+from tests import test_target_power as power_tests
 
 
 VARIANTS = ("signed_sqrt_standard", "cbrt_standard", "signed_log_iqr_standard", "asinh_median_iqr_standard")

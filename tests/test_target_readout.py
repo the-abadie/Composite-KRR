@@ -141,7 +141,7 @@ class TargetReadoutTests(unittest.TestCase):
                 search=dict(random=dict(stage1=1,stage2=1,stage3=0),bayesian=dict(trials=0)),
                 execution=dict(n_jobs=1,distance_cache=dict(n_jobs=1)))
             (p/'config.json').write_text(json.dumps(cfg))
-            run=subprocess.run([sys.executable,str(Path(__file__).with_name('main.py')),'--config',str(p/'config.json')],
+            run=subprocess.run([sys.executable,str(Path(__file__).resolve().parents[1] / "main.py"),'--config',str(p/'config.json')],
                 capture_output=True,text=True,timeout=60,env={**os.environ,'MPLBACKEND':'Agg','OPENBLAS_NUM_THREADS':'1'})
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             metrics=json.loads((p/'out/run_metrics.json').read_text());folds=json.loads((p/'out/target_readout_cv.json').read_text())

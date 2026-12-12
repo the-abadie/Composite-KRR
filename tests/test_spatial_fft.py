@@ -97,7 +97,7 @@ class SpatialFFTTests(unittest.TestCase):
             root=Path(temporary);np.save(root/'q2.npy',self.x);np.save(root/'y.npy',self.rng.normal(size=24))
             config=dict(descriptors=[dict(id='q2',path='q2.npy',**self.recipe)],target=dict(path='y.npy'),split=dict(mode='random',n_train=18,n_folds=3),execution=dict(n_jobs=1,distance_cache=dict(n_jobs=1)),search=dict(random=dict(stage1=3,stage2=2,stage3=1),bayesian=dict(trials=0)),reporting=dict(kernel_alignment=dict(enabled=True,include_target=True,max_samples=18)),output=dict(directory='output'))
             (root/'run.json').write_text(json.dumps(config))
-            result=subprocess.run([sys.executable,str(Path(__file__).with_name('main.py')),'--config',str(root/'run.json')],capture_output=True,text=True,env={**os.environ,'MPLBACKEND':'Agg','OPENBLAS_NUM_THREADS':'1'})
+            result=subprocess.run([sys.executable,str(Path(__file__).resolve().parents[1] / "main.py"),'--config',str(root/'run.json')],capture_output=True,text=True,env={**os.environ,'MPLBACKEND':'Agg','OPENBLAS_NUM_THREADS':'1'})
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             metrics=json.loads((root/'output/run_metrics.json').read_text());alignment=json.loads((root/'output/kernel_alignment.json').read_text())
             self.assertEqual((metrics['features'],metrics['kernel_features']),(12,6));self.assertTrue(alignment['include_target'])

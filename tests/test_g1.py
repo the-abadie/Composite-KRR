@@ -149,7 +149,7 @@ class G1Tests(unittest.TestCase):
         from preprocess import make_target_preprocessor
         from pytorch_backend import distance_cache_to_pytorch
         from sklearn.model_selection import cross_val_score
-        from test_target_readout import TargetReadoutTests
+        from tests.test_target_readout import TargetReadoutTests
         data = TargetReadoutTests()
         data.setUp()
         est = data.estimator()
@@ -173,7 +173,7 @@ class G1Tests(unittest.TestCase):
             np.testing.assert_allclose(diff/2e-5, gradient @ step/1e-5, rtol=2e-5, atol=2e-7)
 
     def test_adaptive_readout_run(self):
-        from test_target_readout import TargetReadoutTests
+        from tests.test_target_readout import TargetReadoutTests
         data = TargetReadoutTests()
         data.setUp()
         with TemporaryDirectory() as directory:

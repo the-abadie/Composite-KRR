@@ -13,7 +13,7 @@ from unittest.mock import patch
 import numpy as np
 from run_config import KRRConfig, json_schema, parse_assignment, run, template, write_immutable
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class KRRConfigTests(unittest.TestCase):

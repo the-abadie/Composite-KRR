@@ -11,7 +11,7 @@ from scipy.spatial.distance import cdist
 from sklearn.model_selection import cross_val_score
 from sklearn.preprocessing import StandardScaler
 
-import test_search_evidence as fixtures
+from tests import test_search_evidence as fixtures
 from search_random import staged_random_search_cv
 from sklearn.base import clone
 

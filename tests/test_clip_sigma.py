@@ -11,7 +11,7 @@ from preprocess import descriptor_preprocessing, make_data_preprocessor
 from run_config import KRRConfig
 from saved_model import SavedExactModel
 from search_random import CompositeKRREstimator
-from test_spatial_dct import samples
+from tests.test_spatial_dct import samples
 
 
 class ClipSigmaTests(unittest.TestCase):

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import numpy as np
 import optuna
-import test_search_evidence as fixtures
+from tests import test_search_evidence as fixtures
 from search_bayes import _import_same_run_observations
 from search_random import staged_random_search_cv
 from run_config import KRRConfig, template

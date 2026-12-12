@@ -10,7 +10,7 @@ import numpy as np
 from sklearn.base import clone
 from sklearn.model_selection import cross_val_score
 
-import test_search_evidence as fixtures
+from tests import test_search_evidence as fixtures
 from search_random import staged_random_search_cv
 
 

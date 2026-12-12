@@ -45,14 +45,14 @@ resources and finalization.
 
 | Change | Start here | Focused test |
 |---|---|---|
-| Schema, CLI or run orchestration | [schema](config_schema.py), [CLI](krr_cli.py), [runner](runner.py) | [configuration](test_run_config.py) |
+| Schema, CLI or run orchestration | [schema](config_schema.py), [CLI](krr_cli.py), [runner](runner.py) | [configuration](tests/test_run_config.py) |
 | Exact and Nyström estimators | [estimators](composite_krr/estimators/), [NumPy](class_CompositeKRR.py), [Torch](torch_exact_krr.py) | [CV equivalence](test_cv_equivalence.py) |
 | Kernel combinations | [product and weight logic](kernel_mixing.py) | [products](test_kernel_products.py) |
-| Search and fold scoring | [stages](search_random.py), [Bayes](search_bayes.py), [scoring](cached_scoring.py) | [recentered search](test_recentered_search.py) |
-| G4 optimizers and H20 distances | [optimizer](g4.py), [metrics](metric_search.py) | [G4](test_g4.py), [distances](test_metric_search.py) |
-| Alignment and diagnostics | [alignment](kernel_alignment.py) | [alignment](test_kernel_alignment.py) |
-| CV memory | [memory controls](composite_krr/cv_memory.py) | [memory](test_cv_memory.py) |
-| Predictions from saved models | [model restoration](saved_model.py) | [saved models](test_saved_model.py) |
+| Search and fold scoring | [stages](search_random.py), [Bayes](search_bayes.py), [scoring](cached_scoring.py) | [recentered search](tests/test_recentered_search.py) |
+| G4 optimizers and H20 distances | [optimizer](g4.py), [metrics](metric_search.py) | [G4](tests/test_g4.py), [distances](tests/test_metric_search.py) |
+| Alignment and diagnostics | [alignment](kernel_alignment.py) | [alignment](tests/test_kernel_alignment.py) |
+| CV memory | [memory controls](composite_krr/cv_memory.py) | [memory](tests/test_cv_memory.py) |
+| Predictions from saved models | [model restoration](saved_model.py) | [saved models](tests/test_saved_model.py) |
 
 The [full code map](docs/reference.md#where-to-edit-the-code) covers device
 selection, descriptor storage, preprocessing and compatibility imports.
@@ -60,11 +60,13 @@ selection, descriptor storage, preprocessing and compatibility imports.
 ## Tests
 
 ```bash
-.venv/bin/python -m unittest test_run_config test_kernel_alignment
+.venv/bin/python -m unittest tests.test_run_config tests.test_kernel_alignment
 ```
 
-Substitute a test module from the table or run `.venv/bin/python -m unittest discover -v`
-for the full suite. Device-specific coverage depends on the installed backend.
+Run `.venv/bin/python -m unittest discover -v` from this directory for the full
+suite. Put new tests in [tests/](tests/) and use the `tests.` prefix for individual
+modules. Six tests stay at the root because cluster profiles or experiment tools
+call them directly. Device-specific coverage depends on the installed backend.
 
 ## Search controls and evidence
 

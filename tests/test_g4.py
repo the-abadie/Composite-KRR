@@ -482,7 +482,7 @@ class G4Tests(unittest.TestCase):
     def test_deferred(self):
         from g1 import evaluate
         from g4 import deferred_gradient
-        from test_target_readout import TargetReadoutTests
+        from tests.test_target_readout import TargetReadoutTests
         from pytorch_backend import distance_cache_to_pytorch
         data = TargetReadoutTests()
         data.setUp()

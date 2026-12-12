@@ -10,12 +10,12 @@ import numpy as np
 from sklearn.base import clone
 from sklearn.model_selection import cross_val_score
 
-import test_search_evidence as fixtures
+from tests import test_search_evidence as fixtures
 from kernel_cache import build_distance_cache
 from kernel_family import changed_blocks
 from postprocess import combined_random_search_history
 from search_random import staged_random_search_cv
-from test_kernel_family_cv import ALL_FAMILIES
+from tests.test_kernel_family_cv import ALL_FAMILIES
 
 
 class ScheduleTests(unittest.TestCase):

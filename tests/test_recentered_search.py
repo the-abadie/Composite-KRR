@@ -10,7 +10,7 @@ import numpy as np
 from config_schema import BayesianConfig
 from search_bayes import BayesianSearchResult, fit_bayesian_search
 from search_random import _fit_bayesian_rounds, staged_random_search_cv
-import test_search_evidence as fixture_module
+from tests import test_search_evidence as fixture_module
 
 
 class RecenteredSearchTests(unittest.TestCase):

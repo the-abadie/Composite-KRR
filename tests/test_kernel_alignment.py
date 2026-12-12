@@ -217,7 +217,7 @@ class AlignmentRunTests(unittest.TestCase):
                 path = root / f"{mode}.json"
                 path.write_text(json.dumps(config))
                 result = subprocess.run(
-                    [sys.executable, str(Path(__file__).with_name("main.py")), "--config", str(path)],
+                    [sys.executable, str(Path(__file__).resolve().parents[1] / "main.py"), "--config", str(path)],
                     capture_output=True, text=True, timeout=60,
                     env={**os.environ, "MPLBACKEND": "Agg", "OPENBLAS_NUM_THREADS": "1"},
                 )

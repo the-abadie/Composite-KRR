@@ -29,7 +29,7 @@ class SavedModelTests(unittest.TestCase):
                 assert np.isfinite(prediction).all()
             assert {"optuna", "matplotlib.pyplot", "torch"}.isdisjoint(sys.modules)
         """)
-        subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).parent, check=True)
+        subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[1], check=True)
 
     def test_historical_estimator_names_in_pickles(self):
         for module, cls in [("search_random", CompositeKRREstimator),

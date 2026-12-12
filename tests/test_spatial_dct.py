@@ -121,7 +121,7 @@ class SpatialDCTTests(unittest.TestCase):
                 "search": {"random": {"stage1": 3, "stage2": 2, "stage3": 1}, "bayesian": {"trials": 0}},
                 "output": {"directory": "output"}}
             (root/"run.json").write_text(json.dumps(config))
-            result = subprocess.run([sys.executable, str(Path(__file__).with_name("main.py")), "--config", str(root/"run.json")],
+            result = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / "main.py"), "--config", str(root/"run.json")],
                 capture_output=True, text=True, env={**os.environ, "MPLBACKEND": "Agg", "OPENBLAS_NUM_THREADS": "1"})
             self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
             metrics = json.loads((root/"output/run_metrics.json").read_text())
