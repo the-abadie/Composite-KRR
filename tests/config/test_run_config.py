@@ -98,6 +98,24 @@ class KRRConfigTests(unittest.TestCase):
         self.assertFalse(schema["additionalProperties"])
         self.assertFalse(schema["$defs"]["RandomSplit"]["additionalProperties"])
 
+    def test_descriptor_workspace_preserves_portable_manifest_keys(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "local_descriptors").mkdir()
+            cluster = root / "cluster"
+            (cluster / "desc").mkdir(parents=True)
+            for name in ("desc", "local_descriptors"):
+                data = self.sample()
+                key = f"@workspace/{name}/a.npy"
+                data["descriptors"][0]["path"] = key
+                cfg = KRRConfig.from_mapping(data)
+                self.assertEqual(cfg.portable(root).spec.descriptors[0].path, key)
+                for workspace, folder in ((root, "local_descriptors"), (cluster, "desc")):
+                    self.assertEqual(
+                        cfg.resolved(workspace=workspace).spec.descriptors[0].path,
+                        str(workspace / folder / "a.npy"),
+                    )
+
     def test_workspace_binding_is_independent_of_engine_source_location(self):
         data = self.sample()
         data["descriptors"][0]["path"] = "@krr/sample/a.npy"

@@ -113,14 +113,25 @@ class KRRConfig:
         workspace = Path(workspace).resolve() if workspace else Path(__file__).resolve().parents[3]
         roots = {"@workspace": workspace, "@krr": workspace / "Composite-KRR",
                  "@experiments": workspace / "experiments", "@reports": workspace / "reports"}
+        # Historical configurations and existing clusters use the shorter name.
+        bank = workspace / "local_descriptors"
+        if not bank.is_dir() and (workspace / "desc").is_dir():
+            bank = workspace / "desc"
+
         def resolve(value):
             for token, root in roots.items():
                 if value == token or value.startswith(token + "/"):
-                    return str((root / value[len(token):].lstrip("/")).resolve())
-            if value.startswith("@"):
-                raise ValueError(f"Unknown workspace path token: {value}")
-            path = Path(value).expanduser()
-            return str((path if path.is_absolute() else base / path).resolve())
+                    path = root / value[len(token):].lstrip("/")
+                    break
+            else:
+                if value.startswith("@"):
+                    raise ValueError(f"Unknown workspace path token: {value}")
+                path = base / Path(value).expanduser()
+            path = path.resolve()
+            for name in ("local_descriptors", "desc"):
+                if path.is_relative_to(workspace / name):
+                    return str((bank / path.relative_to(workspace / name)).resolve())
+            return str(path)
         document = self.spec.model_dump(mode="json")
         for descriptor in document["descriptors"]:
             descriptor["path"] = resolve(descriptor["path"])
@@ -135,18 +146,26 @@ class KRRConfig:
         """Resolve relative paths, retaining workspace-relative tokens for cluster transfer."""
         root = Path(workspace).resolve()
         document = self.resolved(workspace=root).spec.model_dump(mode="json")
-        def convert(value):
+        def convert(value, original):
             try:
-                return "@workspace/" + str(Path(value).relative_to(root))
+                relative = Path(value).relative_to(root)
             except ValueError:
                 return value
-        for descriptor in document["descriptors"]:
-            descriptor["path"] = convert(descriptor["path"])
-        document["target"]["path"] = convert(document["target"]["path"])
-        document["output"]["directory"] = convert(document["output"]["directory"])
+            # Retain the manifest key supplied by a portable study, regardless
+            # of the physical bank name on the planning host.
+            if relative.parts and relative.parts[0] in ("desc", "local_descriptors"):
+                for name in ("desc", "local_descriptors"):
+                    if original.startswith(f"@workspace/{name}/"):
+                        relative = Path(name, *relative.parts[1:])
+                        break
+            return "@workspace/" + str(relative)
+        for descriptor, original in zip(document["descriptors"], self.spec.descriptors, strict=True):
+            descriptor["path"] = convert(descriptor["path"], original.path)
+        document["target"]["path"] = convert(document["target"]["path"], self.spec.target.path)
+        document["output"]["directory"] = convert(document["output"]["directory"], self.spec.output.directory)
         if self.spec.split.mode == "predefined":
             for field in PREDEFINED_FIELDS.values():
-                document["split"][field] = convert(document["split"][field])
+                document["split"][field] = convert(document["split"][field], getattr(self.spec.split, field))
         return self.from_mapping(document)
 
     def validate(self, *, check_paths=True):
