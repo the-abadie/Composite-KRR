@@ -7,7 +7,11 @@ from numpy.linalg import LinAlgError
 from numpy.typing import NDArray
 from sklearn.base import clone
 from threadpoolctl import threadpool_limits
-from composite_krr.estimator_inputs import normalize_compute_backend, resolve_kernel_hyperparameters
+from composite_krr.estimator_inputs import (
+    normalize_compute_backend,
+    resolve_kernel_hyperparameters,
+    validate_candidate_arrays as _validate_candidate_arrays,
+)
 from composite_krr.task_kernel import fit_task_kernel
 from kernel_mixing import resolve_kernel_products
 
@@ -364,38 +368,6 @@ def score_candidates_from_cache(
 
 def normalize_cached_scoring_backend(backend: str) -> str:
     return normalize_compute_backend(backend, name="cached scoring backend")
-
-
-def _validate_candidate_arrays(
-    alphas,
-    gammas,
-    weights,
-    *,
-    n_components: int,
-    n_terms: int | None = None,
-) -> tuple[NDArray, NDArray, NDArray]:
-    alphas = np.asarray(alphas, dtype=float).reshape(-1)
-    gammas = np.asarray(gammas, dtype=float)
-    weights = np.asarray(weights, dtype=float)
-
-    if gammas.ndim == 1 and alphas.shape[0] == 1:
-        gammas = gammas.reshape(1, -1)
-    if weights.ndim == 1 and alphas.shape[0] == 1:
-        weights = weights.reshape(1, -1)
-
-    expected_shape = (alphas.shape[0], n_components)
-    if gammas.shape != expected_shape:
-        raise ValueError(f"gammas must have shape {expected_shape}, got {gammas.shape}.")
-    expected_shape = (alphas.shape[0], n_components if n_terms is None else n_terms)
-    if weights.shape != expected_shape:
-        raise ValueError(f"weights must have shape {expected_shape}, got {weights.shape}.")
-
-    if not np.all(np.isfinite(alphas)) or np.any(alphas <= 0):
-        raise ValueError("alphas must be finite and positive.")
-    for name, array in (("gammas", gammas), ("weights", weights)):
-        if not np.all(np.isfinite(array)) or np.any(array < 0):
-            raise ValueError(f"{name} must be finite and non-negative.")
-    return alphas, gammas, weights
 
 
 def _score_candidate_fold_numpy(

@@ -6,6 +6,7 @@ from numpy.typing import ArrayLike, NDArray
 from scipy.linalg import solve
 from kernels import pairwise_kernel
 
+from composite_krr.estimator_inputs import prepare_blocks
 from composite_krr.task_kernel import fit_task_kernel, solve_task_kernel
 from kernel_mixing import mix_kernel_terms, resolve_kernel_products, validate_kernel_parameters
 from target_utils import as_target_array, as_target_matrix, maybe_squeeze_single_target
@@ -98,39 +99,7 @@ class CompositeKRR:
     def _prepare_blocks(
         self, X_blocks: list[NDArray], n_samples: int | None = None
     ) -> list[NDArray]:
-        if X_blocks is None:
-            raise ValueError("X_blocks must be a sequence of descriptor blocks.")
-
-        X_blocks = list(X_blocks)
-        if len(X_blocks) != len(self.components):
-            raise ValueError(
-                f"Expected {len(self.components)} descriptor blocks, "
-                f"got {len(X_blocks)}."
-            )
-        if not X_blocks:
-            raise ValueError("At least one descriptor block is required.")
-
-        prepared_blocks = []
-        expected_n_samples = n_samples
-
-        for component, X in zip(self.components, X_blocks):
-            X = np.asarray(X, dtype=self.dtype)
-            if X.ndim == 0:
-                raise ValueError(
-                    f"Descriptor block {component.name} must have a sample axis."
-                )
-
-            if expected_n_samples is None:
-                expected_n_samples = X.shape[0]
-            elif X.shape[0] != expected_n_samples:
-                raise ValueError(
-                    f"Descriptor block {component.name} has {X.shape[0]} samples, "
-                    f"but expected {expected_n_samples}."
-                )
-
-            prepared_blocks.append(X.reshape(X.shape[0], -1))
-
-        return prepared_blocks
+        return prepare_blocks(X_blocks, self.components, dtype=self.dtype, n_samples=n_samples)
 
     def _composite_kernel(
         self,

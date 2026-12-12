@@ -9,7 +9,11 @@ from numpy.typing import NDArray
 from threadpoolctl import threadpool_limits
 
 from kernel_mixing import resolve_kernel_products
-from composite_krr.estimator_inputs import resolve_sequence, unpack_sample_matrix
+from composite_krr.estimator_inputs import (
+    resolve_sequence,
+    unpack_sample_matrix,
+    validate_candidate_arrays as _validate_candidate_arrays,
+)
 from kernel_cache import (
     composite_kernel_from_distances,
     array_nbytes,
@@ -1168,35 +1172,6 @@ def _threadpool_limits_for_blas(blas_threads: int | None):
     if blas_threads is None:
         return nullcontext()
     return threadpool_limits(limits=blas_threads)
-
-
-def _validate_candidate_arrays(
-    alphas,
-    gammas,
-    weights,
-    *,
-    n_components: int,
-    n_terms: int | None = None,
-) -> tuple[NDArray, NDArray, NDArray]:
-    alphas = np.asarray(alphas, dtype=float).reshape(-1)
-    gammas = np.asarray(gammas, dtype=float)
-    weights = np.asarray(weights, dtype=float)
-    if gammas.ndim == 1 and alphas.shape[0] == 1:
-        gammas = gammas.reshape(1, -1)
-    if weights.ndim == 1 and alphas.shape[0] == 1:
-        weights = weights.reshape(1, -1)
-    expected_shape = (alphas.shape[0], n_components)
-    if gammas.shape != expected_shape:
-        raise ValueError(f"gammas must have shape {expected_shape}, got {gammas.shape}.")
-    expected_shape = (alphas.shape[0], n_components if n_terms is None else n_terms)
-    if weights.shape != expected_shape:
-        raise ValueError(f"weights must have shape {expected_shape}, got {weights.shape}.")
-    if not np.all(np.isfinite(alphas)) or np.any(alphas <= 0):
-        raise ValueError("alphas must be finite and positive.")
-    for name, array in (("gammas", gammas), ("weights", weights)):
-        if not np.all(np.isfinite(array)) or np.any(array < 0):
-            raise ValueError(f"{name} must be finite and non-negative.")
-    return alphas, gammas, weights
 
 
 def _batch_slices(n_samples: int, batch_size: int):

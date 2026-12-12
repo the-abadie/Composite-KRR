@@ -72,3 +72,73 @@ def resolve_sequence(name, values, n_components, default):
         raise ValueError(f"{name} must have length {n_components}, got {len(values)}.")
 
     return values
+
+
+def validate_candidate_arrays(
+    alphas,
+    gammas,
+    weights,
+    *,
+    n_components: int,
+    n_terms: int | None = None,
+) -> tuple[NDArray, NDArray, NDArray]:
+    """Normalize a batch of candidates, including optional kernel product terms."""
+    alphas = np.asarray(alphas, dtype=float).reshape(-1)
+    gammas = np.asarray(gammas, dtype=float)
+    weights = np.asarray(weights, dtype=float)
+
+    if gammas.ndim == 1 and alphas.shape[0] == 1:
+        gammas = gammas.reshape(1, -1)
+    if weights.ndim == 1 and alphas.shape[0] == 1:
+        weights = weights.reshape(1, -1)
+
+    expected_shape = (alphas.shape[0], n_components)
+    if gammas.shape != expected_shape:
+        raise ValueError(f"gammas must have shape {expected_shape}, got {gammas.shape}.")
+    expected_shape = (alphas.shape[0], n_components if n_terms is None else n_terms)
+    if weights.shape != expected_shape:
+        raise ValueError(f"weights must have shape {expected_shape}, got {weights.shape}.")
+
+    if not np.all(np.isfinite(alphas)) or np.any(alphas <= 0):
+        raise ValueError("alphas must be finite and positive.")
+    for name, array in (("gammas", gammas), ("weights", weights)):
+        if not np.all(np.isfinite(array)) or np.any(array < 0):
+            raise ValueError(f"{name} must be finite and non-negative.")
+    return alphas, gammas, weights
+
+
+def prepare_blocks(X_blocks, components, *, dtype, n_samples=None) -> list[NDArray]:
+    """Check the common sample axis before flattening each block for exact KRR."""
+    if X_blocks is None:
+        raise ValueError("X_blocks must be a sequence of descriptor blocks.")
+
+    X_blocks = list(X_blocks)
+    if len(X_blocks) != len(components):
+        raise ValueError(
+            f"Expected {len(components)} descriptor blocks, "
+            f"got {len(X_blocks)}."
+        )
+    if not X_blocks:
+        raise ValueError("At least one descriptor block is required.")
+
+    prepared_blocks = []
+    expected_n_samples = n_samples
+
+    for component, X in zip(components, X_blocks):
+        X = np.asarray(X, dtype=dtype)
+        if X.ndim == 0:
+            raise ValueError(
+                f"Descriptor block {component.name} must have a sample axis."
+            )
+
+        if expected_n_samples is None:
+            expected_n_samples = X.shape[0]
+        elif X.shape[0] != expected_n_samples:
+            raise ValueError(
+                f"Descriptor block {component.name} has {X.shape[0]} samples, "
+                f"but expected {expected_n_samples}."
+            )
+
+        prepared_blocks.append(X.reshape(X.shape[0], -1))
+
+    return prepared_blocks
