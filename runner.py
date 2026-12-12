@@ -10,7 +10,7 @@ import postprocess
 from composite_krr.data.descriptors import CompositeDescriptor
 from composite_krr.data.targets import Target
 from kernel_contributions import evaluate_kernel_contributions
-from estimator_factory import make_composite_krr_regressor
+from composite_krr.estimators.factory import make_composite_krr_regressor
 from search_random import staged_random_search_cv
 from sklearn.compose import TransformedTargetRegressor
 from utilities import configure_logging, time_dif
@@ -23,7 +23,7 @@ def warm_up_execution(execution):
     """Initialize CUDA distance/solve operations without consuming random state."""
     if execution.backend != "pytorch" or not execution.torch.warmup_size:
         return {"seconds": 0.0, "devices": [], "matrix_size": 0}
-    from composite_krr.torch_runtime import require_torch
+    from composite_krr.backends.torch_runtime import require_torch
     torch = require_torch()
     requested = execution.torch.devices or [execution.torch.device or "auto"]
     if requested == "auto":

@@ -13,12 +13,13 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.stats import qmc
 
-from composite_krr.packed_distances import PackedDistances
+from composite_krr.backends.packed_distances import PackedDistances
 from composite_krr.cv_memory import compute_matrix, enabled, slabs
 from composite_krr.search_profile import SearchProfile
-from composite_krr.torch_runtime import require_torch
+from composite_krr.backends.torch_runtime import require_torch
 from postprocess import attach_random_search_history
-from pytorch_backend import composite_kernel_from_distances_pytorch, _inverse_transform_tensor_pytorch
+from composite_krr.backends.torch_prediction import composite_kernel_from_distances_pytorch
+from composite_krr.backends.torch_transforms import _inverse_transform_tensor_pytorch
 from composite_krr.data.readout import ReadoutInverse
 from composite_krr.kernels.functions import radial_torch
 from composite_krr.kernels.families import restore_block, search_block

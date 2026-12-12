@@ -39,7 +39,7 @@ def solve_task_kernel(gram, rhs, alpha, task_kernel):
         output_vectors = output_vectors.astype(gram.dtype, copy=False)
         output_values = output_values.astype(gram.dtype, copy=False)
     else:
-        from composite_krr.torch_runtime import require_torch
+        from composite_krr.backends.torch_runtime import require_torch
         torch = require_torch()
         input_values, input_vectors = torch.linalg.eigh(gram)
         output_vectors = torch.as_tensor(output_vectors, dtype=gram.dtype, device=gram.device)

@@ -70,7 +70,7 @@ class G1Tests(unittest.TestCase):
                                         kernel_types=['matern52', 'rbf', 'rbf'])
                 p = np.r_[np.log([.02, .12, .26, .7]), 0., 1., 1e-16]
                 profile = SearchProfile(d.device)
-                with patch('pytorch_backend.radial_torch', wraps=radial_torch) as build, \
+                with patch('composite_krr.backends.torch_prediction.radial_torch', wraps=radial_torch) as build, \
                      patch('g1._log_derivative', side_effect=AssertionError):
                     _, loss, grad = evaluate(cache, p, profile=profile)
                     self.assertEqual([c.args[2] for c in build.call_args_list],

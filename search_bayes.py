@@ -396,7 +396,7 @@ def _prepare_bayesian_distance_cache(
     if normalize_cached_scoring_backend(cached_scoring_backend) == "numpy":
         return distance_cache
 
-    from pytorch_backend import TorchDistanceCache, distance_cache_to_pytorch
+    from composite_krr.backends.torch_cache import TorchDistanceCache, distance_cache_to_pytorch
 
     if isinstance(distance_cache, TorchDistanceCache):
         return distance_cache
@@ -654,7 +654,7 @@ def _release_cached_scoring_memory(*, cached_scoring_backend: str) -> None:
         return
 
     try:
-        from pytorch_backend import require_torch
+        from composite_krr.backends.torch_runtime import require_torch
 
         torch = require_torch()
     except ImportError:

@@ -7,7 +7,7 @@ from numpy.linalg import LinAlgError
 from numpy.typing import NDArray
 from sklearn.base import clone
 from threadpoolctl import threadpool_limits
-from composite_krr.estimator_inputs import (
+from composite_krr.estimators.inputs import (
     normalize_compute_backend,
     resolve_kernel_hyperparameters,
     validate_candidate_arrays as _validate_candidate_arrays,
@@ -295,7 +295,7 @@ def score_candidates_from_cache_pytorch(
             candidate_batch_size=candidate_batch_size,
         )
 
-    from pytorch_backend import score_candidates_from_cache_pytorch as _impl
+    from composite_krr.backends.torch_scoring import score_candidates_from_cache_pytorch as _impl
 
     return _impl(
         alphas=alphas,

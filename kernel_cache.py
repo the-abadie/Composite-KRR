@@ -17,7 +17,7 @@ from sklearn.metrics import get_scorer
 from sklearn.pipeline import Pipeline
 from threadpoolctl import threadpool_limits
 
-from composite_krr.estimator_inputs import (
+from composite_krr.estimators.inputs import (
     normalize_compute_backend,
     resolve_kernel_hyperparameters as resolve_kernel_hyperparameters,
     resolve_sequence,
@@ -41,7 +41,7 @@ from composite_krr.data.target_arrays import (
 )
 from composite_krr.kernels.mixing import mix_kernel_terms, resolve_kernel_products, validate_kernel_parameters
 from composite_krr.kernels.task import solve_task_kernel
-from linear_baseline import fit_linear_baseline, predict_linear_baseline
+from composite_krr.estimators.baseline import fit_linear_baseline, predict_linear_baseline
 
 logger = logging.getLogger("kernel-cache")
 _kernel_work_buffers = threading.local()
@@ -142,7 +142,7 @@ def resolve_cache_pytorch_devices(
     if distance_backend != "pytorch":
         return None
 
-    from composite_krr.torch_runtime import require_torch, resolve_torch_devices
+    from composite_krr.backends.torch_runtime import require_torch, resolve_torch_devices
 
     torch = require_torch()
     return resolve_torch_devices(
@@ -515,7 +515,7 @@ def build_component_fold_distance_cache(
 
     if normalize_distance_backend(distance_backend) == "pytorch":
         from composite_krr.cv_memory import enabled, validation_host
-        from composite_krr.packed_distances import direct_packed
+        from composite_krr.backends.packed_distances import direct_packed
         direct = storage == "device_packed" and enabled("tiled")
         build = direct_packed if direct else pairwise_self_lp_distance_pytorch
         train_distance = build(
@@ -527,13 +527,13 @@ def build_component_fold_distance_cache(
             device=pytorch_device,
         )
         if storage == "device_packed" and not direct:
-            from composite_krr.packed_distances import pack_distances
+            from composite_krr.backends.packed_distances import pack_distances
             train_distance = pack_distances(train_distance)
         if enabled("fp64_prior"):
             from composite_krr.kernels.bandwidth import _positive_finite_median
             prior_median = _positive_finite_median(train_distance)
         if enabled("float32_storage"):
-            from composite_krr.torch_runtime import require_torch
+            from composite_krr.backends.torch_runtime import require_torch
             train_distance = train_distance.to(device=train_distance.device, dtype=require_torch().float32)
         if storage == "host":
             train_distance = train_distance.cpu()
@@ -897,7 +897,7 @@ def score_fold_from_distances_pytorch(
     device: str | None = "auto",
     dtype=None,
 ) -> float:
-    from pytorch_backend import score_fold_from_distances_pytorch as _impl
+    from composite_krr.backends.torch_scoring import score_fold_from_distances_pytorch as _impl
 
     return _impl(
         fold,
@@ -996,7 +996,7 @@ def predict_fold_from_distances_pytorch(
     device: str | None = "auto",
     dtype=None,
 ) -> NDArray:
-    from pytorch_backend import predict_fold_from_distances_pytorch as _impl
+    from composite_krr.backends.torch_scoring import predict_fold_from_distances_pytorch as _impl
 
     return _impl(
         fold,
@@ -1083,7 +1083,7 @@ def composite_kernel_from_distances_pytorch(
     kernel_types: list[str],
     kernel_products=(),
 ):
-    from pytorch_backend import composite_kernel_from_distances_pytorch as _impl
+    from composite_krr.backends.torch_prediction import composite_kernel_from_distances_pytorch as _impl
 
     return _impl(
         distances,

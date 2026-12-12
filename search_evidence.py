@@ -141,7 +141,7 @@ class StageJournal:
         self.families = None
         if parent.settings.get("kernel_family_cv"):
             from kernel_cache import extract_regressor
-            from composite_krr.estimator_inputs import resolve_sequence
+            from composite_krr.estimators.inputs import resolve_sequence
             self.families = resolve_sequence("kernel_types", extract_regressor(estimator).kernel_types,
                                              n_components, "rbf")
         self.started = perf_counter()

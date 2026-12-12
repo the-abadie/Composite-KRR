@@ -35,7 +35,7 @@ from cached_scoring import (
     resolve_candidate_hyperparameter_arrays,
     score_candidates_from_cache,
 )
-from composite_krr.estimator_inputs import resolve_kernel_hyperparameters, resolve_sequence
+from composite_krr.estimators.inputs import resolve_kernel_hyperparameters, resolve_sequence
 from kernel_cache import (
     build_distance_cache,
     extract_regressor,
@@ -1653,7 +1653,7 @@ def _prepare_scoring_distance_cache(
     if normalize_cached_scoring_backend(cached_scoring_backend) == "numpy":
         return distance_cache
 
-    from pytorch_backend import TorchDistanceCache, distance_cache_to_pytorch
+    from composite_krr.backends.torch_cache import TorchDistanceCache, distance_cache_to_pytorch
 
     if isinstance(distance_cache, TorchDistanceCache):
         return distance_cache
@@ -1781,7 +1781,7 @@ def _release_cached_scoring_memory(*, cached_scoring_backend: str, stage_clock=p
         return timings
 
     try:
-        from pytorch_backend import require_torch
+        from composite_krr.backends.torch_runtime import require_torch
 
         torch = require_torch()
     except ImportError:

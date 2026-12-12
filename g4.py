@@ -11,7 +11,7 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.stats import qmc
 
-from composite_krr.torch_runtime import require_torch
+from composite_krr.backends.torch_runtime import require_torch
 from g1 import FoldCholeskyError, _contract, _fold_scale, _starts, evaluate
 from g3 import PRUNE_WEIGHT, expand
 from composite_krr.data.readout import ReadoutInverse

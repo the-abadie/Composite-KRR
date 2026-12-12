@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
-from composite_krr.torch_runtime import require_torch
+from composite_krr.backends.torch_runtime import require_torch
 
 
 @dataclass

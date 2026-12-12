@@ -4,7 +4,7 @@ from composite_krr.kernels.metrics import decode
 import numpy as np
 from scipy.spatial.distance import pdist, squareform, cdist
 
-from composite_krr.torch_distances import (
+from composite_krr.backends.torch_distances import (
     pairwise_cross_lp_distance_pytorch as pairwise_cross_lp_distance_pytorch,
     pairwise_self_lp_distance_pytorch as pairwise_self_lp_distance_pytorch,
 )
@@ -233,7 +233,7 @@ def radial_torch(distance, gamma, family, *, out=None):
     """Vectorized device operations for scalar and batched bandwidths."""
     _, family, power = decode(distance_spec_for_kernel(family).kernel_type)
     if family in ("power", "exponential"):
-        from composite_krr.torch_runtime import require_torch
+        from composite_krr.backends.torch_runtime import require_torch
         torch = require_torch()
         if getattr(gamma, "ndim", 0):
             distance = distance.expand(torch.broadcast_shapes(distance.shape, gamma.shape))
@@ -244,7 +244,7 @@ def radial_torch(distance, gamma, family, *, out=None):
     if out is None:
         z = distance * scale
     else:
-        from composite_krr.torch_runtime import require_torch
+        from composite_krr.backends.torch_runtime import require_torch
         z = require_torch().mul(distance, scale, out=out)
     if exponential:
         return z.exp_()

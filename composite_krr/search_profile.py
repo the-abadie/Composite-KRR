@@ -14,7 +14,7 @@ class SearchProfile:
         self.pending = []
         self.stream = None
         if device.type == 'cuda':
-            from composite_krr.torch_runtime import require_torch
+            from composite_krr.backends.torch_runtime import require_torch
             self.cuda = require_torch().cuda
             self.stream = self.cuda.current_stream(device)
 

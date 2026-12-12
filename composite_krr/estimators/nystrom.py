@@ -7,13 +7,13 @@ from sklearn.base import BaseEstimator, RegressorMixin
 
 from composite_krr.kernels.task import fit_task_kernel, solve_task_kernel
 from composite_krr.kernels.mixing import mix_kernel_terms, resolve_kernel_products
-from composite_krr.estimator_inputs import (
+from composite_krr.estimators.inputs import (
     resolve_kernel_hyperparameters,
     normalize_compute_backend,
     resolve_sequence,
     unpack_sample_matrix,
 )
-from composite_krr.torch_runtime import require_torch, resolve_torch
+from composite_krr.backends.torch_runtime import require_torch, resolve_torch
 from composite_krr.kernels.functions import (
     distance_spec_for_kernel,
     radial_numpy, radial_torch,
