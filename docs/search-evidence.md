@@ -6,9 +6,9 @@ happened during one fit. Each new fit starts independently.
 
 ## G4 and H20 journals
 
-For [G4 searches](../README.md#g4-convergence-searches), read
+For [G4 searches](reference.md#g4-convergence-searches), read
 `search_history.jsonl` alongside the resolved config and `search_summary.json`.
-For live Newton work, [peek](../../experiments/README.md#monitor-newton-studies-with-peek)
+For live Newton work, [peek](../../experiments/docs/reference.md#monitor-newton-studies-with-peek)
 summarizes these events. A partial journal can end before refitting or scoring.
 
 | Evidence | Interpretation |
@@ -68,7 +68,7 @@ With `model.mtl_mode="coupled"`, the kernel search is followed by a
 `Task coupling` stage. Its trial records contain the fixed input-kernel
 parameters, the tested `task_coupling`, and the per-fold scores. Its grid adds
 one evaluation per strength to the configured kernel search budget. See
-[multi-target learning](../README.md#multi-target-learning).
+[multi-target learning](reference.md#multi-target-learning).
 
 ## Configuration
 
