@@ -1,6 +1,9 @@
 """Regression checks for serialized objects and imports used outside this checkout."""
 import pickle
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 from run_config import KRRConfig
 
@@ -37,3 +40,13 @@ class CompatibilityTests(unittest.TestCase):
         for helper in (make_composite_krr_regressor, SearchClock, _groups, decode,
                        run, write_immutable, KRRConfig.load, _gamma_centers_from_distance_cache):
             self.assertTrue(callable(helper))
+
+    def test_solvers_import_before_estimators(self):
+        # The full suite normally imports estimators before these legacy entry points.
+        for module in ("class_CompositeKRR", "torch_exact_krr"):
+            with self.subTest(module=module):
+                subprocess.run(
+                    [sys.executable, "-c", f"import {module}"],
+                    cwd=Path(__file__).resolve().parents[1],
+                    check=True,
+                )

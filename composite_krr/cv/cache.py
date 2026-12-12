@@ -19,13 +19,11 @@ from composite_krr.cv.resources import (
     resolve_cache_pytorch_devices,
     validate_distance_cache_memory,
 )
+from composite_krr.data.blocks import unpack_sample_matrix
 from composite_krr.data.target_arrays import (
     as_target_array,
 )
-from composite_krr.estimators.inputs import (
-    resolve_sequence,
-    unpack_sample_matrix,
-)
+from composite_krr.estimators.inputs import resolve_sequence
 from composite_krr.kernels.functions import (
     distance_spec_for_kernel,
 )

@@ -4,12 +4,20 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.linalg import solve
-from composite_krr.kernels.functions import pairwise_kernel
 
-from composite_krr.estimators.inputs import prepare_blocks
+from composite_krr.data.blocks import prepare_blocks
+from composite_krr.data.target_arrays import (
+    as_target_array,
+    as_target_matrix,
+    maybe_squeeze_single_target,
+)
+from composite_krr.kernels.functions import pairwise_kernel
+from composite_krr.kernels.mixing import (
+    mix_kernel_terms,
+    resolve_kernel_products,
+    validate_kernel_parameters,
+)
 from composite_krr.kernels.task import fit_task_kernel, solve_task_kernel
-from composite_krr.kernels.mixing import mix_kernel_terms, resolve_kernel_products, validate_kernel_parameters
-from composite_krr.data.target_arrays import as_target_array, as_target_matrix, maybe_squeeze_single_target
 
 logger = logging.getLogger("class_CompositeKRR")
 

@@ -3,11 +3,15 @@ import logging
 
 import numpy as np
 
-from composite_krr.estimators.inputs import resolve_sequence, unpack_sample_matrix
-from composite_krr.cv.targets import extract_regressor
 from composite_krr.backends.packed_distances import PackedDistances, packed_sample
-from composite_krr.kernels.functions import distance_spec_for_kernel, pairwise_self_lp_distance
+from composite_krr.cv.targets import extract_regressor
+from composite_krr.data.blocks import unpack_sample_matrix
 from composite_krr.data.preprocessing import make_data_preprocessor
+from composite_krr.estimators.inputs import resolve_sequence
+from composite_krr.kernels.functions import (
+    distance_spec_for_kernel,
+    pairwise_self_lp_distance,
+)
 
 logger = logging.getLogger("search")
 
