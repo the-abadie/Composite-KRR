@@ -58,6 +58,14 @@ class SearchEvidenceTests(unittest.TestCase):
             events = read_events(Path(directory) / 'search_history.jsonl')
             trials = [e for e in events if e['event'] == 'trial']
             self.assertEqual(len(trials), 13)
+            # Fixed fixture from edd9b68. Check the sampled trajectory, not just its winner.
+            np.testing.assert_allclose(
+                [trial['mean_score'] for trial in trials[:9]],
+                [-0.3877451211187644, -0.5789054139830047, -0.597727623993586,
+                 -0.5614254559858393, -0.5941924706439666, -0.6073133890610892,
+                 -0.5363410851300325, -0.6058744818844676, -0.5929457949145981],
+                rtol=1e-10, atol=1e-12,
+            )
             self.assertEqual([r['trial'] for r in trials], list(range(1, 14)))
             self.assertEqual([r['stage_trial'] for r in trials[-4:]], [1, 2, 3, 4])
             for record in trials:
