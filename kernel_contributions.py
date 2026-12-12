@@ -6,8 +6,8 @@ import numpy as np
 from sklearn.compose import TransformedTargetRegressor
 
 import postprocess
-import preprocess
-from kernel_mixing import resolve_kernel_products
+import composite_krr.data.preprocessing as preprocess
+from composite_krr.kernels.mixing import resolve_kernel_products
 from estimator_factory import make_composite_krr_regressor
 from search_random import staged_random_search_cv
 

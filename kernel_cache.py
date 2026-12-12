@@ -8,7 +8,7 @@ import threading
 from time import perf_counter
 
 from joblib import Parallel, delayed, effective_n_jobs
-from metric_search import FeatureMap, metric_of
+from composite_krr.kernels.metrics import FeatureMap, metric_of
 import numpy as np
 from numpy.typing import NDArray
 from scipy.linalg import cho_factor, cho_solve
@@ -23,7 +23,7 @@ from composite_krr.estimator_inputs import (
     resolve_sequence,
     unpack_sample_matrix,
 )
-from kernels import (
+from composite_krr.kernels.functions import (
     KernelDistanceSpec,
     radial_numpy,
     UnsupportedDistanceKernelError as UnsupportedDistanceKernelError,
@@ -33,14 +33,14 @@ from kernels import (
     pairwise_self_lp_distance,
     pairwise_self_lp_distance_pytorch,
 )
-from preprocess import BoundedYeoJohnsonTransformer, make_data_preprocessor
-from target_utils import (
+from composite_krr.data.preprocessing import BoundedYeoJohnsonTransformer, make_data_preprocessor
+from composite_krr.data.target_arrays import (
     align_targets_for_scoring,
     as_target_array,
     as_target_matrix,
 )
-from kernel_mixing import mix_kernel_terms, resolve_kernel_products, validate_kernel_parameters
-from composite_krr.task_kernel import solve_task_kernel
+from composite_krr.kernels.mixing import mix_kernel_terms, resolve_kernel_products, validate_kernel_parameters
+from composite_krr.kernels.task import solve_task_kernel
 from linear_baseline import fit_linear_baseline, predict_linear_baseline
 
 logger = logging.getLogger("kernel-cache")
@@ -447,7 +447,7 @@ def build_fold_distance_metadata(
     readout = None
     training_target = y[train_idx]
     if target_readout is not None:
-        from target_readout import FittedReadout
+        from composite_krr.data.readout import FittedReadout
         readout = FittedReadout.fit(readout_X[train_idx], training_target, readout_names, target_readout)
         training_target = readout.transform(readout_X[train_idx], training_target)
     target_transformer_fold, y_train_transformed = fit_target_transformer(
@@ -463,7 +463,7 @@ def build_fold_distance_metadata(
         y_train_transformed = y_train_transformed - predict_linear_baseline(baseline_block[train_idx], fitted)
         baseline_validation = np.asarray(predict_linear_baseline(baseline_block[validation_idx], fitted), dtype=dtype)
     if readout is not None:
-        from target_readout import ReadoutInverse
+        from composite_krr.data.readout import ReadoutInverse
         scale, reference = readout.context(readout_X[validation_idx])
         target_transformer_fold = ReadoutInverse(target_transformer_fold, scale, reference, readout.record(),
                                                  np.std(y[train_idx], axis=0).reshape(-1))
@@ -530,7 +530,7 @@ def build_component_fold_distance_cache(
             from composite_krr.packed_distances import pack_distances
             train_distance = pack_distances(train_distance)
         if enabled("fp64_prior"):
-            from composite_krr.bandwidth import _positive_finite_median
+            from composite_krr.kernels.bandwidth import _positive_finite_median
             prior_median = _positive_finite_median(train_distance)
         if enabled("float32_storage"):
             from composite_krr.torch_runtime import require_torch

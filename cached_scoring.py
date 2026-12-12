@@ -12,8 +12,8 @@ from composite_krr.estimator_inputs import (
     resolve_kernel_hyperparameters,
     validate_candidate_arrays as _validate_candidate_arrays,
 )
-from composite_krr.task_kernel import fit_task_kernel
-from kernel_mixing import resolve_kernel_products
+from composite_krr.kernels.task import fit_task_kernel
+from composite_krr.kernels.mixing import resolve_kernel_products
 
 from kernel_cache import (
     DistanceCache,

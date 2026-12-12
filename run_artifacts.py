@@ -81,7 +81,7 @@ def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
                      test_summary, *, elapsed_seconds, training_seconds, target_names=None,
                      warmup=None, stage_timings=None, kernel_alignment=None, phase_profile=None):
     from postprocess import best_validation_fold_errors
-    from run_config import write_immutable
+    from composite_krr.config.resolution import write_immutable
 
     output = Path(spec.output.directory)
     folds = {}
@@ -110,7 +110,7 @@ def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
         finish(runtime)
     blocks = [array_record(d.path, archive_key=d.archive_key) for d in spec.descriptors]
     if target_names is None:
-        from class_Target import target_names as infer_target_names
+        from composite_krr.data.targets import target_names as infer_target_names
         target_names = infer_target_names(spec.target.name, y_train)
     report = {"complete": True, "seed": spec.seed, "n_train": len(idx_train),
               "n_test": len(idx_test), "features": sum(int(np.prod(b["shape"][1:])) for b in blocks),

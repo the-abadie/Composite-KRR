@@ -2,7 +2,7 @@
 from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.metrics import get_scorer
 
-from target_utils import align_targets_for_scoring, as_target_matrix
+from composite_krr.data.target_arrays import align_targets_for_scoring, as_target_matrix
 
 
 class _Predictions(RegressorMixin, BaseEstimator):

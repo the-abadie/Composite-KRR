@@ -51,7 +51,7 @@ def candidate_parameters(estimator, candidate, n_components):
         gammas = [1.] * n_components
     if np.isscalar(gammas):
         gammas = [gammas] * n_components
-    from kernel_mixing import kernel_term_count
+    from composite_krr.kernels.mixing import kernel_term_count
     from kernel_cache import extract_regressor
     regressor = extract_regressor(estimator)
     weights = values.get(prefix + "kernel_weights")

@@ -1,5 +1,5 @@
 """Scikit-learn adapter for exact composite KRR on NumPy or PyTorch."""
-from metric_search import apply_maps, fit_maps
+from composite_krr.kernels.metrics import apply_maps, fit_maps
 import numpy as np
 from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.utils.validation import check_is_fitted
@@ -11,10 +11,10 @@ from composite_krr.estimator_inputs import (
     resolve_sequence,
     unpack_sample_matrix,
 )
-from kernel_mixing import resolve_kernel_products, term_blocks
+from composite_krr.kernels.mixing import resolve_kernel_products, term_blocks
 from linear_baseline import fit_linear_baseline, predict_linear_baseline
-from preprocess import make_data_preprocessor
-from target_utils import as_target_array, as_target_matrix
+from composite_krr.data.preprocessing import make_data_preprocessor
+from composite_krr.data.target_arrays import as_target_array, as_target_matrix
 from torch_exact_krr import CompositeTorchKRR
 
 

@@ -1,9 +1,6 @@
-"""Compatibility entry point for explicit, side-effect-free configuration validation."""
-from run_config import KRRConfig
+"""Compatibility alias for composite_krr.config.validation."""
+import sys
 
+from composite_krr.config import validation as _implementation
 
-def validate_config(configuration, *, check_paths=True):
-    if not isinstance(configuration, KRRConfig):
-        configuration = KRRConfig.from_mapping(configuration)
-    configuration.validate(check_paths=check_paths)
-    return configuration
+sys.modules[__name__] = _implementation

@@ -1,10 +1,10 @@
 """Inference from saved exact-KRR coefficients, without solving or searching again."""
-from metric_search import apply_maps, fit_maps
+from composite_krr.kernels.metrics import apply_maps, fit_maps
 import numpy as np
 
 from class_CompositeKRR import CompositeKRR, KernelComponent
-from kernel_mixing import resolve_kernel_products, term_blocks
-from preprocess import make_data_preprocessor, make_target_preprocessor, descriptor_preprocessing
+from composite_krr.kernels.mixing import resolve_kernel_products, term_blocks
+from composite_krr.data.preprocessing import make_data_preprocessor, make_target_preprocessor, descriptor_preprocessing
 
 
 class SavedExactModel:

@@ -5,8 +5,8 @@ import numpy as np
 from numpy.typing import NDArray
 from sklearn.base import BaseEstimator, RegressorMixin
 
-from composite_krr.task_kernel import fit_task_kernel, solve_task_kernel
-from kernel_mixing import mix_kernel_terms, resolve_kernel_products
+from composite_krr.kernels.task import fit_task_kernel, solve_task_kernel
+from composite_krr.kernels.mixing import mix_kernel_terms, resolve_kernel_products
 from composite_krr.estimator_inputs import (
     resolve_kernel_hyperparameters,
     normalize_compute_backend,
@@ -14,7 +14,7 @@ from composite_krr.estimator_inputs import (
     unpack_sample_matrix,
 )
 from composite_krr.torch_runtime import require_torch, resolve_torch
-from kernels import (
+from composite_krr.kernels.functions import (
     distance_spec_for_kernel,
     radial_numpy, radial_torch,
     pairwise_cross_lp_distance,
@@ -22,8 +22,8 @@ from kernels import (
     pairwise_self_lp_distance,
     pairwise_self_lp_distance_pytorch,
 )
-from preprocess import make_data_preprocessor
-from target_utils import as_target_array, as_target_matrix, maybe_squeeze_single_target
+from composite_krr.data.preprocessing import make_data_preprocessor
+from composite_krr.data.target_arrays import as_target_array, as_target_matrix, maybe_squeeze_single_target
 
 logger = logging.getLogger("nystrom-krr")
 

@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 
 import numpy as np
-from kernels import pairwise_kernel
+from composite_krr.kernels.functions import pairwise_kernel
 from sklearn.utils.validation import check_is_fitted
 
 logger = logging.getLogger("kernel-alignment")
@@ -206,7 +206,7 @@ def analyze_kernel_alignment(
 
 
 def _prepare_targets(estimator, y, n_rows, selected, target_space, target_names):
-    from target_utils import as_target_matrix
+    from composite_krr.data.target_arrays import as_target_matrix
 
     if y is None or np.iscomplexobj(y):
         raise ValueError("Kernel-target alignment requires real y with one row per X row.")

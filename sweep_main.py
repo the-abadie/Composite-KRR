@@ -9,7 +9,7 @@ import subprocess
 import sys
 import shlex
 
-from run_config import KRRConfig, write_immutable
+from composite_krr.config.resolution import KRRConfig, write_immutable
 
 
 # Edit these values.

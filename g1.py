@@ -8,7 +8,7 @@ import socket
 from time import perf_counter
 from types import SimpleNamespace
 
-from metric_search import at_point, decode
+from composite_krr.kernels.metrics import at_point, decode
 import numpy as np
 from scipy.optimize import minimize
 from scipy.stats import qmc
@@ -19,10 +19,10 @@ from composite_krr.search_profile import SearchProfile
 from composite_krr.torch_runtime import require_torch
 from postprocess import attach_random_search_history
 from pytorch_backend import composite_kernel_from_distances_pytorch, _inverse_transform_tensor_pytorch
-from target_readout import ReadoutInverse
-from kernels import radial_torch
-from kernel_family import restore_block, search_block
-from composite_krr.bandwidth import _gamma_centers_from_distance_cache
+from composite_krr.data.readout import ReadoutInverse
+from composite_krr.kernels.functions import radial_torch
+from composite_krr.kernels.families import restore_block, search_block
+from composite_krr.kernels.bandwidth import _gamma_centers_from_distance_cache
 
 
 class SearchClock:

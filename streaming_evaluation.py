@@ -3,8 +3,8 @@ from pathlib import Path
 
 import numpy as np
 
-from preprocess import descriptor_blocks_to_sample_matrix
-from target_utils import as_target_matrix
+from composite_krr.data.preprocessing import descriptor_blocks_to_sample_matrix
+from composite_krr.data.target_arrays import as_target_matrix
 
 
 class RegressionErrorAccumulator:

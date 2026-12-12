@@ -6,7 +6,7 @@ matplotlib.use("Agg")
 import numpy as np
 from numpy.typing import NDArray
 from sklearn.model_selection import RandomizedSearchCV
-from target_utils import align_targets_for_scoring, as_target_matrix
+from composite_krr.data.target_arrays import align_targets_for_scoring, as_target_matrix
 import logging
 import matplotlib.pyplot as plt
 

@@ -5,7 +5,7 @@ from dataclasses import replace
 from time import perf_counter
 from types import SimpleNamespace
 
-from metric_search import at_point, powers, metric_of
+from composite_krr.kernels.metrics import at_point, powers, metric_of
 from composite_krr.cv_memory import enabled, using
 import numpy as np
 from scipy.optimize import minimize
@@ -14,7 +14,7 @@ from scipy.stats import qmc
 from composite_krr.torch_runtime import require_torch
 from g1 import FoldCholeskyError, _contract, _fold_scale, _starts, evaluate
 from g3 import PRUNE_WEIGHT, expand
-from target_readout import ReadoutInverse
+from composite_krr.data.readout import ReadoutInverse
 from postprocess import attach_random_search_history
 
 logger = logging.getLogger("search")

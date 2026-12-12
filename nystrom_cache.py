@@ -8,7 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 from threadpoolctl import threadpool_limits
 
-from kernel_mixing import resolve_kernel_products
+from composite_krr.kernels.mixing import resolve_kernel_products
 from composite_krr.estimator_inputs import (
     resolve_sequence,
     unpack_sample_matrix,
@@ -28,7 +28,7 @@ from kernel_cache import (
     score_predictions,
     validate_distance_cache_memory,
 )
-from kernels import (
+from composite_krr.kernels.functions import (
     UnsupportedDistanceKernelError as UnsupportedDistanceKernelError,
     distance_spec_for_kernel,
     pairwise_cross_lp_distance,
@@ -37,9 +37,9 @@ from kernels import (
     pairwise_self_lp_distance_pytorch,
 )
 from composite_krr.estimators.nystrom import select_landmark_indices
-from preprocess import make_data_preprocessor
-from composite_krr.task_kernel import solve_task_kernel
-from target_utils import as_target_array, as_target_matrix
+from composite_krr.data.preprocessing import make_data_preprocessor
+from composite_krr.kernels.task import solve_task_kernel
+from composite_krr.data.target_arrays import as_target_array, as_target_matrix
 
 
 _TORCH_LINALG_WARMUP_LOCK = Lock()

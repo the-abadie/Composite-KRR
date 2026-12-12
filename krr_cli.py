@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from run_config import KRRConfig, json_schema, parse_assignment, run, template, write_immutable
+from composite_krr.config.resolution import KRRConfig, json_schema, parse_assignment, run, template, write_immutable
 
 
 def main(argv=None):

@@ -4,11 +4,11 @@ import random
 
 import numpy as np
 
-import preparation
-import preprocess
+import composite_krr.data.splits as preparation
+import composite_krr.data.preprocessing as preprocess
 import postprocess
-from class_CompositeDescriptor import CompositeDescriptor
-from class_Target import Target
+from composite_krr.data.descriptors import CompositeDescriptor
+from composite_krr.data.targets import Target
 from kernel_contributions import evaluate_kernel_contributions
 from estimator_factory import make_composite_krr_regressor
 from search_random import staged_random_search_cv
@@ -288,7 +288,7 @@ def _execute(spec):
     estimator_type = TransformedTargetRegressor
     readout_settings = {}
     if spec.target.readout is not None:
-        from target_readout import ExtensiveTargetRegressor
+        from composite_krr.data.readout import ExtensiveTargetRegressor
         estimator_type = ExtensiveTargetRegressor
         readout_settings["readout"] = spec.target.readout.model_dump(mode="json")
     estimator = estimator_type(
@@ -454,7 +454,7 @@ def _execute(spec):
 def run(configuration):
     """Validate and record one run, then execute it with no shared configuration state."""
     from secrets import randbits
-    from run_config import RunExecution, write_immutable
+    from composite_krr.config.resolution import RunExecution, write_immutable
 
     configuration.validate()
     resolved = configuration.resolved()

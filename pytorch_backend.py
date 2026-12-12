@@ -21,16 +21,16 @@ from composite_krr.torch_runtime import (
     resolve_torch_dtype,
 )
 from composite_krr.packed_distances import PackedDistances, dense_distance
-from kernels import distance_spec_for_kernel, radial_torch
+from composite_krr.kernels.functions import distance_spec_for_kernel, radial_torch
 from kernel_cache import (
     DistanceCache,
     FoldDistanceCache,
     inverse_transform_target,
     score_predictions,
 )
-from composite_krr.task_kernel import solve_task_kernel
-from kernel_mixing import mix_kernel_terms, resolve_kernel_products
-from target_utils import as_target_matrix
+from composite_krr.kernels.task import solve_task_kernel
+from composite_krr.kernels.mixing import mix_kernel_terms, resolve_kernel_products
+from composite_krr.data.target_arrays import as_target_matrix
 
 _torch_cuda_warmup_lock = threading.Lock()
 _torch_cuda_warmed_devices: set[str] = set()

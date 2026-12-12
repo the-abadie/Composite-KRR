@@ -14,7 +14,7 @@ from cached_scoring import (
     score_estimator_params_from_cache,
 )
 from kernel_cache import extract_regressor
-from kernel_mixing import kernel_term_count
+from composite_krr.kernels.mixing import kernel_term_count
 from nystrom_cache import is_nystrom_distance_cache, nystrom_cache_to_pytorch
 from postprocess import bayesian_search_history
 
@@ -103,7 +103,7 @@ def fit_bayesian_search(
         pytorch_devices=pytorch_devices,
     )
     sampler_seed = random_state if isinstance(random_state, int) else None
-    from config_schema import TPESamplerConfig
+    from composite_krr.config.schema import TPESamplerConfig
     sampler_options = TPESamplerConfig.model_validate(sampler_options or {}).model_dump()
     progress = MeaningfulProgress(min_delta_absolute, min_delta_relative)
     sampler = optuna.samplers.TPESampler(seed=sampler_seed, **sampler_options)

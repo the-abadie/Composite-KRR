@@ -2,7 +2,7 @@
 import numpy as np
 from numpy.typing import NDArray
 
-from kernel_mixing import kernel_term_count, validate_kernel_parameters
+from composite_krr.kernels.mixing import kernel_term_count, validate_kernel_parameters
 
 
 def normalize_compute_backend(backend: str, *, name: str) -> str:

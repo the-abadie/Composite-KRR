@@ -12,7 +12,7 @@ from sklearn.base import clone
 from sklearn.model_selection import ParameterSampler, RandomizedSearchCV
 from sklearn.utils import check_random_state
 
-from composite_krr.bandwidth import (
+from composite_krr.kernels.bandwidth import (
     estimate_gamma_bounds,
     _gamma_centers_from_distance_cache,
     _gamma_centers_from_full_data,
@@ -26,7 +26,7 @@ from composite_krr.bandwidth import (
     _validate_log_bounds,
     _geometric_midpoint,
 )
-from kernel_mixing import kernel_term_count
+from composite_krr.kernels.mixing import kernel_term_count
 from composite_krr.estimators import CompositeKRREstimator as CompositeKRREstimator  # Historical import path
 from cached_scoring import (
     cache_with_task_coupling,
@@ -47,7 +47,7 @@ from nystrom_cache import (
     is_nystrom_regressor,
     nystrom_cache_to_pytorch,
 )
-from kernels import UnsupportedDistanceKernelError
+from composite_krr.kernels.functions import UnsupportedDistanceKernelError
 from postprocess import (
     attach_random_search_history,
     combined_random_search_history,
@@ -552,7 +552,7 @@ def _prepare_search_cache(
     if getattr(estimator, "readout", None) is not None and search_output_dir is not None:
         if distance_cache is None:
             raise ValueError("Extensive readout evidence requires the exact distance cache")
-        from target_readout import save_cv_readouts
+        from composite_krr.data.readout import save_cv_readouts
         save_cv_readouts(distance_cache, search_output_dir)
     end = stage_clock()
     if distance_cache is None:
@@ -646,7 +646,7 @@ def _fit_random_stages(
     starts = []
     local_stages = []
     if multistart:
-        from kernel_family import diverse_starts
+        from composite_krr.kernels.families import diverse_starts
         starts = diverse_starts(stage1, prefix)
         if journal:
             journal.append(dict(event="diverse_starts", stage1_trials=[i + 1 for i in starts]))
@@ -802,7 +802,7 @@ def staged_random_search_cv(
     if kernel_family_candidates is not None and not kernel_family_cv:
         raise ValueError("kernel_family_candidates requires kernel_family_cv=True.")
     if family_schedule is not None:
-        from config_schema import FamilySchedule
+        from composite_krr.config.schema import FamilySchedule
         family_schedule = FamilySchedule.model_validate(family_schedule)
         if not kernel_family_cv or kernel_term_count(extract_regressor(estimator), n_components) != n_components:
             raise ValueError("Family schedules require kernel_family_cv and additive blocks.")
@@ -811,7 +811,7 @@ def staged_random_search_cv(
     if kernel_family_cv:
         if is_nystrom_regressor(extract_regressor(estimator)) or not use_distance_cache:
             raise ValueError("Kernel-family CV requires cached exact KRR.")
-        from config_schema import family_search_options
+        from composite_krr.config.schema import family_search_options
         initial = resolve_sequence("kernel_types", extract_regressor(estimator).kernel_types, n_components, "rbf")
         options = family_search_options(initial, kernel_family_candidates)
         dense_bayesian_trials = (dense_bayesian_trials or 0) - 3 * n_components * (len(options) - 1)
@@ -821,7 +821,7 @@ def staged_random_search_cv(
                 n_trials_bayesian or 0, bayesian_rounds, bayesian_timeout, bayesian_patience)
         if dense_bayesian_trials < bayesian_rounds:
             raise ValueError("Kernel-family CV must leave one trial per Bayesian round.")
-    from config_schema import TPESamplerConfig
+    from composite_krr.config.schema import TPESamplerConfig
     sampler_options = TPESamplerConfig.model_validate(sampler_options or {}).model_dump()
     settings = {
         "optimizer_seed": random_state, "n_components": n_components,
@@ -1027,7 +1027,7 @@ def staged_random_search_cv(
         bayes_score = best_random_stage.best_score_
         reuse_random = bayesian_reuse_observations
         if kernel_family_cv:
-            from kernel_family import search_block
+            from composite_krr.kernels.families import search_block
             start = stage_clock()
             initial_types = scoring_distance_cache.kernel_types
             distance_cache = None
@@ -1063,7 +1063,7 @@ def staged_random_search_cv(
 
             def restore(types):
                 nonlocal scoring_distance_cache
-                from kernel_family import restore_block
+                from composite_krr.kernels.families import restore_block
                 for i, family in enumerate(types):
                     if family != scoring_distance_cache.kernel_types[i]:
                         scoring_distance_cache = restore_block(scoring_distance_cache, i, family, build_alternate)
@@ -1116,7 +1116,7 @@ def staged_random_search_cv(
 
         bayesian_stage = None
         if family_schedule:
-            from kernel_family import run_schedule
+            from composite_krr.kernels.families import run_schedule
             def tune(params, score, types, trials, rounds, index, observations):
                 model = _clone_with_params(estimator, prefix=prefix, kernel_types=types)
                 result = refine(model, params, score, trials, rounds, _branch_seed(random_state, index),

@@ -2,10 +2,10 @@
 from dataclasses import replace
 from math import fsum
 
-from metric_search import decode, families_for, metric_of, powers
+from composite_krr.kernels.metrics import decode, families_for, metric_of, powers
 import numpy as np
 
-from composite_krr.bandwidth import (
+from composite_krr.kernels.bandwidth import (
     _gamma_center_from_distance_medians, _gamma_centers_from_distance_cache, _positive_finite_median,
 )
 from composite_krr.cv_memory import balance_validation, enabled, set_resident
