@@ -1,11 +1,11 @@
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-import logging
 
 import numpy as np
 from numpy.typing import NDArray
-from composite_krr.data.storage import load_descriptor_array
 
+from composite_krr.data.storage import load_descriptor_array
 
 logger = logging.getLogger("class_CompositeDescriptor")
 

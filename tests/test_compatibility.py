@@ -1,11 +1,12 @@
 """Regression checks for serialized objects and imports used outside this checkout."""
+import ast
 import pickle
 import subprocess
 import sys
 import unittest
-from pathlib import Path
 
 from run_config import KRRConfig
+from tests import ROOT
 
 
 class CompatibilityTests(unittest.TestCase):
@@ -47,6 +48,21 @@ class CompatibilityTests(unittest.TestCase):
             with self.subTest(module=module):
                 subprocess.run(
                     [sys.executable, "-c", f"import {module}"],
-                    cwd=Path(__file__).resolve().parents[1],
+                    cwd=ROOT,
                     check=True,
                 )
+
+    def test_package_does_not_import_checkout_entry_points(self):
+        # The independently hashed descriptor reader has one adapter in data/.
+        package = ROOT / "composite_krr"
+        checkout = {path.stem for path in ROOT.glob("*.py")}
+        for path in package.rglob("*.py"):
+            imports = set()
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Import):
+                    imports.update(name.name.split(".")[0] for name in node.names)
+                elif isinstance(node, ast.ImportFrom) and not node.level:
+                    imports.add(node.module.split(".")[0])
+            if path == package / "data" / "storage.py":
+                imports.discard("descriptor_storage")
+            self.assertFalse(checkout & imports, (path, checkout & imports))

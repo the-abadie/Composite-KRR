@@ -2,13 +2,15 @@
 from dataclasses import replace
 from math import fsum
 
-from composite_krr.kernels.metrics import decode, families_for, metric_of, powers
 import numpy as np
 
-from composite_krr.kernels.bandwidth import (
-    _gamma_center_from_distance_medians, _gamma_centers_from_distance_cache, _positive_finite_median,
-)
 from composite_krr.cv.memory import balance_validation, enabled, set_resident
+from composite_krr.kernels.bandwidth import (
+    _gamma_center_from_distance_medians,
+    _gamma_centers_from_distance_cache,
+    _positive_finite_median,
+)
+from composite_krr.kernels.metrics import decode, families_for, metric_of, powers
 
 FAMILIES = ("rbf", "laplacian", "matern32", "matern52", "rational_quadratic")
 MAX_TERMS = 16
@@ -170,7 +172,7 @@ def _quadratic(loss, slope, step, observed):
 
 def _probe(cache, point, epsilons, profile):
     """Screening only. A failed factorization cannot win admission or initialization."""
-    from composite_krr.search.kite.objective import evaluate, FoldCholeskyError
+    from composite_krr.search.kite.objective import FoldCholeskyError, evaluate
     try:
         errors, loss, _ = evaluate(cache, point, gradient=False, epsilons=epsilons, profile=profile)
     except FoldCholeskyError:

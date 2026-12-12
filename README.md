@@ -43,30 +43,28 @@ resources and finalization.
 
 ## Where to edit the code
 
+Start with the [engine map](docs/architecture.md) for module ownership, call
+order and compatibility paths. New engine code belongs in [composite_krr/](composite_krr/).
+
 | Change | Start here | Focused test |
 |---|---|---|
-| Schema, CLI or run orchestration | [schema](config_schema.py), [CLI](krr_cli.py), [runner](runner.py) | [configuration](tests/test_run_config.py) |
-| Exact and Nyström estimators | [estimators](composite_krr/estimators/), [NumPy](class_CompositeKRR.py), [Torch](torch_exact_krr.py) | [CV equivalence](test_cv_equivalence.py) |
-| Kernel combinations | [product and weight logic](kernel_mixing.py) | [products](test_kernel_products.py) |
-| Search and fold scoring | [stages](search_random.py), [Bayes](search_bayes.py), [scoring](cached_scoring.py) | [recentered search](tests/test_recentered_search.py) |
-| G4 optimizers and H20 distances | [optimizer](g4.py), [metrics](metric_search.py) | [G4](tests/test_g4.py), [distances](tests/test_metric_search.py) |
-| Alignment and diagnostics | [alignment](kernel_alignment.py) | [alignment](tests/test_kernel_alignment.py) |
-| CV memory | [memory controls](composite_krr/cv_memory.py) | [memory](tests/test_cv_memory.py) |
-| Predictions from saved models | [model restoration](saved_model.py) | [saved models](tests/test_saved_model.py) |
-
-The [full code map](docs/reference.md#where-to-edit-the-code) covers device
-selection, descriptor storage, preprocessing and compatibility imports.
+| Configuration and runs | [schema](composite_krr/config/schema.py), [runner](composite_krr/runner.py) | [configuration](tests/config/test_run_config.py) |
+| Fitting and prediction | [estimators](composite_krr/estimators/), [backends](composite_krr/backends/) | [saved models](tests/estimators/test_saved_model.py) |
+| Kernel combinations | [products and weights](composite_krr/kernels/mixing.py) | [products](test_kernel_products.py) |
+| Search and fold scoring | [stages](composite_krr/search/stages.py), [scoring](composite_krr/cv/scoring.py) | [recentered search](tests/search/test_recentered_search.py) |
+| KITE and H20 | [optimization](composite_krr/search/kite/optimization.py), [metrics](composite_krr/kernels/metrics.py) | [G4](tests/search/kite/test_g4.py) |
+| Alignment and diagnostics | [alignment](composite_krr/reporting/alignment.py) | [alignment](tests/reporting/test_kernel_alignment.py) |
 
 ## Tests
 
 ```bash
-.venv/bin/python -m unittest tests.test_run_config tests.test_kernel_alignment
+.venv/bin/python -m unittest tests.config.test_run_config tests.reporting.test_kernel_alignment
 ```
 
 Run `.venv/bin/python -m unittest discover -v` from this directory for the full
-suite. Put new tests in [tests/](tests/) and use the `tests.` prefix for individual
-modules. Six tests stay at the root because cluster profiles or experiment tools
-call them directly. Device-specific coverage depends on the installed backend.
+suite. Mirror the package path under [tests/](tests/) for new tests. Six test
+scripts stay at the root because cluster profiles or experiment tools call them
+directly. Device-specific coverage depends on the installed backend.
 
 ## Search controls and evidence
 

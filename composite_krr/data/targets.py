@@ -1,7 +1,8 @@
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+
 import numpy as np
-import logging
 from numpy.typing import NDArray
 
 from composite_krr.data.target_arrays import as_target_array, as_target_matrix

@@ -80,8 +80,8 @@ def fitted_target_record(transformer):
 def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
                      test_summary, *, elapsed_seconds, training_seconds, target_names=None,
                      warmup=None, stage_timings=None, kernel_alignment=None, phase_profile=None):
-    from composite_krr.reporting.metrics import best_validation_fold_errors
     from composite_krr.config.resolution import write_immutable
+    from composite_krr.reporting.metrics import best_validation_fold_errors
 
     output = Path(spec.output.directory)
     folds = {}
@@ -195,7 +195,10 @@ def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
         report["kernel_features"] = sum(transformed_counts)
         report["transformed_feature_counts"] = transformed_counts
     if kernel_alignment is not None:
-        from composite_krr.reporting.alignment import ARTIFACT_NAMES, TARGET_ARTIFACT_NAMES
+        from composite_krr.reporting.alignment import (
+            ARTIFACT_NAMES,
+            TARGET_ARTIFACT_NAMES,
+        )
         report["kernel_alignment"] = kernel_alignment
         alignment_artifacts = ARTIFACT_NAMES + (TARGET_ARTIFACT_NAMES if kernel_alignment.get("include_target") else ())
         for name in alignment_artifacts:

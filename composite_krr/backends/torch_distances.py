@@ -1,5 +1,10 @@
 """PyTorch pairwise distances shared by exact and Nyström workloads."""
-from composite_krr.backends.torch_runtime import as_torch_tensor, require_torch, resolve_torch_device, resolve_torch_dtype
+from composite_krr.backends.torch_runtime import (
+    as_torch_tensor,
+    require_torch,
+    resolve_torch_device,
+    resolve_torch_dtype,
+)
 
 
 def _euclidean_squared(X, Y, block_size, torch):

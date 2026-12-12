@@ -7,8 +7,9 @@ import logging
 from pathlib import Path
 
 import numpy as np
-from composite_krr.kernels.functions import pairwise_kernel
 from sklearn.utils.validation import check_is_fitted
+
+from composite_krr.kernels.functions import pairwise_kernel
 
 logger = logging.getLogger("kernel-alignment")
 

@@ -1,0 +1,56 @@
+# Composite-KRR engine map
+
+[Quick start](../README.md) · [Scientific reference](reference.md) · [Search evidence](search-evidence.md)
+
+The [engine package](../composite_krr/) owns a single configured fit. Study
+matrices, scheduler settings, source bundles and collection belong in
+[experiments](../../experiments/README.md). KITE is one search family within
+the engine. It shares estimators, fold caches and reporting with other strategies.
+
+## Follow one run
+
+1. [main.py](../main.py) loads a configuration. [krr_cli.py](../krr_cli.py)
+   also generates, validates, resolves and migrates it. Use
+   `from composite_krr.config import KRRConfig, run` for a Python caller.
+   [Resolution](../composite_krr/config/resolution.py) owns paths and overrides.
+2. The [runner](../composite_krr/runner.py) loads descriptors and targets,
+   [prepares splits](../composite_krr/data/splits.py), warms up the backend
+   and builds the [estimator](../composite_krr/estimators/factory.py).
+   For a fixed-parameter fit, import `CompositeKRREstimator` or
+   `CompositeNystromKRREstimator` from `composite_krr.estimators`.
+3. [Search options](../composite_krr/search/options.py) pass the training
+   pool and inner splits to [search orchestration](../composite_krr/search/orchestration.py).
+   Each fold fits its preprocessing on its own training rows. The winning
+   parameters go to [refit](../composite_krr/search/refit.py).
+4. [Evaluation](../composite_krr/reporting/evaluation.py) keeps alignment
+   on the training pool and scores held-out rows separately.
+   The [artifact writer](../composite_krr/reporting/artifacts.py) records run outputs.
+
+## Find a change
+
+| Question | Implementation |
+|---|---|
+| Which settings are legal? | [Schema](../composite_krr/config/schema.py), [validation](../composite_krr/config/validation.py) and [legacy translation](../composite_krr/config/legacy.py) |
+| How do rows become feature blocks and targets? | [Block shapes](../composite_krr/data/blocks.py), [preprocessing](../composite_krr/data/preprocessing.py), [target readout](../composite_krr/data/readout.py) |
+| Which distances and kernel terms are used? | [Kernel functions](../composite_krr/kernels/functions.py), [bandwidth](../composite_krr/kernels/bandwidth.py), [metrics](../composite_krr/kernels/metrics.py), [mixing](../composite_krr/kernels/mixing.py) |
+| How do I change device selection or Torch batching? | [Runtime](../composite_krr/backends/torch_runtime.py), [pairwise distances](../composite_krr/backends/torch_distances.py), [batched scoring](../composite_krr/backends/torch_scoring.py) |
+| How are model inputs interpreted and restored? | [Estimator inputs](../composite_krr/estimators/inputs.py), [saved models](../composite_krr/estimators/saved_model.py) |
+| Where is the solve performed? | [Exact](../composite_krr/estimators/exact.py) dispatches to [NumPy](../composite_krr/backends/numpy_solver.py) or [Torch](../composite_krr/backends/torch_solver.py). [Nyström](../composite_krr/estimators/nystrom.py) owns its approximation. |
+| What can be reused across CV candidates? | [Exact cache](../composite_krr/cv/cache.py), [fold construction](../composite_krr/cv/folds.py), [Nyström cache](../composite_krr/cv/nystrom_cache.py), [scoring](../composite_krr/cv/scoring.py), [memory policy](../composite_krr/cv/memory.py) |
+| How are candidates proposed and compared? | [Stage schedule](../composite_krr/search/stages.py), [random search](../composite_krr/search/random.py), [Bayesian search](../composite_krr/search/bayesian.py), [trial journal](../composite_krr/search/evidence.py) |
+| How does KITE expand and refine a mixture? | [Loss](../composite_krr/search/kite/objective.py), [gradients](../composite_krr/search/kite/gradients.py), [screening](../composite_krr/search/kite/screening.py), [G4 optimization](../composite_krr/search/kite/optimization.py), [local refinement](../composite_krr/search/kite/refinement.py) |
+
+## Keep compatibility at the boundary
+
+Use package imports inside the engine. The small modules at the checkout root
+and older package paths forward existing imports and allow historical pickles
+to resolve their classes. Edit the owning implementation and point mocks at
+the module that uses the symbol. The [standalone descriptor reader](../descriptor_storage.py)
+is loaded directly and verified by hash by external tools. Package code
+accesses it through [data/storage.py](../composite_krr/data/storage.py).
+
+Mirror the package path in [tests/](../tests/), for example
+`tests.search.kite.test_g4`. Keep the six root test scripts callable by path.
+Run `.venv/bin/python -m unittest discover -v` from the checkout so both sets
+are discovered. The [compatibility checks](../tests/test_compatibility.py)
+cover historical imports, serialization and solver startup.

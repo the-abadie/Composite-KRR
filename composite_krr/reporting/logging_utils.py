@@ -1,6 +1,7 @@
 import logging
 from pathlib import Path
 
+
 def configure_logging(verbosity: int, log_path=None) -> None:
     if verbosity <= 0:
         level = logging.WARNING

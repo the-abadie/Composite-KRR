@@ -1,13 +1,13 @@
 from dataclasses import dataclass
 
-from composite_krr.kernels.metrics import decode
 import numpy as np
-from scipy.spatial.distance import pdist, squareform, cdist
+from scipy.spatial.distance import cdist, pdist, squareform
 
 from composite_krr.backends.torch_distances import (
     pairwise_cross_lp_distance_pytorch as pairwise_cross_lp_distance_pytorch,
     pairwise_self_lp_distance_pytorch as pairwise_self_lp_distance_pytorch,
 )
+from composite_krr.kernels.metrics import decode
 
 
 @dataclass(frozen=True)

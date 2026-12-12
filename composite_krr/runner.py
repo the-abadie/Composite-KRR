@@ -9,6 +9,7 @@ import numpy as np
 import composite_krr.data.preprocessing as preprocess
 import composite_krr.data.splits as preparation
 from composite_krr.backends.warmup import warm_up_execution
+from composite_krr.cv.target_scoring import make_target_scorer
 from composite_krr.data.descriptors import CompositeDescriptor
 from composite_krr.data.targets import Target
 from composite_krr.estimators.factory import (
@@ -22,7 +23,6 @@ from composite_krr.reporting.evaluation import evaluate_held_out, report_alignme
 from composite_krr.reporting.logging_utils import configure_logging, time_dif
 from composite_krr.reporting.timing import RunTimer
 from composite_krr.search.options import fit_search
-from composite_krr.cv.target_scoring import make_target_scorer
 
 logger = logging.getLogger("CKRR")
 time_log = logging.getLogger("timing")

@@ -11,17 +11,10 @@ describes splits, preprocessing, search and output.
 
 ## Where to edit the code
 
-| Task | Implementation |
-|---|---|
-| Change config validation or start a run | [Schema](../config_schema.py), [CLI](../krr_cli.py), [workflow](../runner.py) |
-| Fit or predict with fixed parameters | [Exact estimator](../composite_krr/estimators/exact.py), [Nyström estimator](../composite_krr/estimators/nystrom.py) |
-| Change exact kernel assembly or solves | [NumPy](../class_CompositeKRR.py), [PyTorch](../torch_exact_krr.py) |
-| Change Torch device selection, dtype handling or pairwise distances | [Torch runtime](../composite_krr/torch_runtime.py), [Torch distances](../composite_krr/torch_distances.py) |
-| Change how estimators and CV interpret descriptor blocks and parameters | [Estimator inputs](../composite_krr/estimator_inputs.py), [kernel products and weights](../kernel_mixing.py) |
-| Tune parameters or score candidates across folds | [Staged search](../search_random.py), [bandwidth estimation](../composite_krr/bandwidth.py), [Bayesian search](../search_bayes.py), [cached scoring](../cached_scoring.py), [batched Torch scoring](../pytorch_backend.py) |
-| Change gradient search, kernel admission or H20 | [Fold loss and derivatives](../g1.py), [screening and pruning](../g3.py), [G4 optimizers](../g4.py), [distance strategies](../metric_search.py) |
-| Profile CV memory and manage cached distances | [CV memory](../composite_krr/cv_memory.py) |
-| Read stored blocks, apply transforms or restore a fitted model | [Descriptor storage](../descriptor_storage.py), [preprocessing](../preprocess.py), [saved models](../saved_model.py) |
+The [engine map](architecture.md) traces a run from configuration through
+evaluation. It links each task to its implementation and explains how to
+preserve historical imports. For a typical change, start with the
+[focused tests](../README.md#where-to-edit-the-code).
 
 When using the engine from a checkout, import `CompositeKRREstimator` or
 `CompositeNystromKRREstimator` from `composite_krr.estimators`. The older
@@ -1235,7 +1228,7 @@ A small complete configuration is:
 ```
 
 Defaults, strict types, validation, and generated JSON Schema have one source:
-`config_schema.py`. Unknown fields at every level, non-finite numbers, duplicate
+`composite_krr/config/schema.py`. Unknown fields at every level, non-finite numbers, duplicate
 JSON keys, invalid bounds, and inconsistent product/split settings are rejected.
 Error locations identify the offending field. `krr_cli.py` provides agent tools:
 
@@ -1465,9 +1458,15 @@ JSON/TOML fields remain readable and can be migrated:
 
 Legacy product indices are translated into descriptor names. Legacy `N_TRAIN`
 and `TRAIN_VAL_SPLIT` must agree when both are supplied; an inconsistent pair is
-an error. New configurations should use the structured schema. The Python API
-is `run_config.run(KRRConfig.load(path))`; no temporary Python config or global
-configuration mutation is involved.
+an error. New configurations should use the structured schema. To run a configuration from Python without changing global settings, use
+
+```python
+from composite_krr.config import KRRConfig, run
+
+execution = run(KRRConfig.load(path))
+```
+
+Existing callers can still use `run_config.run`.
 
 ## Sweeps and HPC jobs
 

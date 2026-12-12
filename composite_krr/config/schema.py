@@ -3,7 +3,14 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
 PositiveInt = Annotated[StrictInt, Field(gt=0)]
 NonnegativeInt = Annotated[StrictInt, Field(ge=0)]

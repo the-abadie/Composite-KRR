@@ -24,7 +24,7 @@ summarizes these events. A partial journal can end before refitting or scoring.
 | `g4_beam_start`, `g4_beam_branch`, `g4_beam_end` | R3 records the leader and challenger, each branch's starting CV MAE and the winner. The same cycle number can contain two screens. `g4_beam_duplicate` skips a repeated start and `g4_beam_fallback` records identical initial mixtures. |
 | `g4_cycle_end`, `g4_end` | The cycle gain is a fractional reduction in best exact CV MAE. Only `converged` certifies the configured local checks. `cycle_limit` and `duplicate_stall` are separate stops. |
 
-In [G4's counters](../g4.py), `objective_evaluations` adds recorded trials,
+In [G4's counters](../composite_krr/search/kite/trials.py), `objective_evaluations` adds recorded trials,
 fresh screens, rejected evaluations and admission probes. Gradient calls have
 their own counter. Read the last complete event on the relevant timer.
 A job's elapsed time also includes startup, distance caching, refit and reporting.

@@ -16,8 +16,7 @@ from composite_krr.config.legacy import (
     to_flat,
 )
 from composite_krr.config.schema import RunConfig
-from composite_krr.execution import RunExecution
-from composite_krr.execution import write_immutable as write_immutable
+from composite_krr.execution import RunExecution, write_immutable as write_immutable
 
 
 def _object(pairs):
