@@ -61,9 +61,11 @@ order of a fit. Import engine code from [composite_krr/](composite_krr/).
 .venv/bin/python -m unittest tests.config.test_run_config tests.reporting.test_kernel_alignment
 ```
 
-Run `.venv/bin/python -m unittest discover -v` from this directory for the full
-suite. Tests mirror the package under [tests/](tests/). Device-specific
-coverage depends on the installed backend.
+From the workspace root, `experiments/check standard Composite-KRR` runs
+[Ruff, ty and the CPU suite](../experiments/README.md#tests).
+Use `experiments/check types Composite-KRR` for type checks alone.
+Tests mirror the package under [tests/](tests/). Device-specific coverage
+depends on the installed backend.
 
 ## Search controls and evidence
 
