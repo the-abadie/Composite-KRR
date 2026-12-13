@@ -11,8 +11,16 @@ dependencies = [
     "optuna>=4.8.0",
     "pandas>=3.0.3",
     "pydantic>=2.12,<3",
-    "pyrefly>=1.0.0",
     "pywavelets>=1.9.0",
     "scikit-learn>=1.8.0",
     "scipy>=1.17.1",
 ]
+
+[dependency-groups]
+dev = ["ruff==0.17.6", "ty==1.0.0"]
+
+[tool.ty]
+baseline = "ty-baseline.json"
+
+[tool.ty.src]
+include = ["composite_krr", "krr_cli.py", "main.py"]
