@@ -38,6 +38,7 @@ class StoppingTests(unittest.TestCase):
         for low, diagnostic, gradient, expected in (
             (False, False, 0., "cycle_limit"), (True, False, 0., "low_gain"),
             (True, True, 0., "converged"), (False, True, 1., "cycle_limit"),
+            (False, False, None, "invalid_screen"),
         ):
             reuse = gradient == 0.
             budget = SimpleNamespace(starts=2, initial_evaluations=2, cycles=4 if low else 2,
@@ -47,6 +48,8 @@ class StoppingTests(unittest.TestCase):
             journal = SimpleNamespace(best_trial=1, settings={})
 
             def expand(*args, diagnostics, **kwargs):
+                if gradient is None:
+                    raise g4.InvalidCandidate(0, "Nonfinite screen")
                 diagnostics.update(point=x, gradient=np.array([gradient, 0., 0.]), blocks=[0],
                                    min_slope=0., capacity=False, added=0)
                 return cache, [0], x
@@ -56,14 +59,23 @@ class StoppingTests(unittest.TestCase):
                   patch.object(g4, "attach_random_search_history")):
                 search = factory.return_value
                 search.screens = search.gradients = 0
+                search.rejected = 0
                 search.journal, search.clock = journal, clock
                 search.bounds.return_value = np.array([[-2., 2.]]*2)
                 search.trial.return_value = (1., 1.)
                 search.best.best_score_ = -1.
                 g4.optimize(cache, [.1, 1.], [[.1, 1.]], None, 1, "", journal, clock)
-            self.assertEqual(screens.call_count, 1 if reuse else 3)
             stop = journal.settings["stopping"]
             self.assertEqual(stop["reason"], expected)
+            if expected == "invalid_screen":
+                self.assertEqual((screens.call_count, search.rejected, search.screens), (1, 1, 0))
+                self.assertIsNone(stop["last_check"])
+                self.assertEqual(stop["stationarity"], "unchecked")
+                events = [call.args[0] for call in search.event.call_args_list]
+                self.assertIn("g4_rejected", events)
+                self.assertNotIn("g4_screen_cost", events)
+                continue
+            self.assertEqual(screens.call_count, 1 if reuse else 3)
             self.assertTrue(stop["checked"])
             check = stop["last_check"]
             self.assertEqual(check["diagnostic"], diagnostic)

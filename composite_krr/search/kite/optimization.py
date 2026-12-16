@@ -18,6 +18,7 @@ from composite_krr.search.kite.convergence import (
 )
 from composite_krr.search.kite.diagnostics import ScreenTrace, check_details, stopping_summary
 from composite_krr.search.kite.multistart import _starts
+from composite_krr.search.kite.objective import InvalidCandidate
 from composite_krr.search.kite.refinement import Limit, Local
 from composite_krr.search.kite.screening import expand
 from composite_krr.search.kite.trials import Search, rebuild_distances
@@ -84,7 +85,10 @@ def early_expansions(search, challenger, screen, budget):
         for branch in branches:
             score, incumbent = search.branches[branch]
             search.event("g4_beam_branch", cycle=cycle, branch=branch, initial_mae=-score)
-            mix, blocks, point, diag = screen(incumbent, cycle, branch=branch)
+            try:
+                mix, blocks, point, diag = screen(incumbent, cycle, branch=branch)
+            except InvalidCandidate:
+                continue
             key = (branch, tuple(blocks), tuple(mix.kernel_types), tuple(point))
             if key not in seen:
                 seen.add(key)
@@ -145,6 +149,8 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     scores = [search.trial(cache, blocks, x, i, 0, 'sobol')[0] for i, x in enumerate(points)]
     mark("initial_refinement")
     valid = np.flatnonzero(np.isfinite(scores))
+    if not len(valid):
+        raise FloatingPointError("No valid KITE Sobol candidates. See rejection reasons in the search journal.")
     if len(valid) < budget.starts:
         raise FloatingPointError("Too few valid Sobol candidates for the requested starts.")
     selected = [int(valid[i]) for i in _starts(points[valid], np.asarray(scores)[valid], span)[:budget.starts]]
@@ -159,6 +165,15 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     last_check_details = None
 
     def screen(screened, cycle, *, diagnostic=False, branch=None):
+        try:
+            return run_screen(screened, cycle, diagnostic=diagnostic, branch=branch)
+        except InvalidCandidate as exc:
+            search.rejected += 1
+            search.event("g4_rejected", method="screen", cycle=cycle, params=screened,
+                         fold=exc.fold, reason=str(exc))
+            raise
+
+    def run_screen(screened, cycle, *, diagnostic, branch):
         mark(f"screen_{cycle}")
         diag: dict = {}
         profile = getattr(clock, 'profile', None)
@@ -212,7 +227,11 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         reuse = detect_duplicates and screened is search.best.best_params_
         if not reuse:
             screened = search.best.best_params_
-            mix, blocks, x, diag = screen(screened, cycle, diagnostic=diagnostic)
+            try:
+                mix, blocks, x, diag = screen(screened, cycle, diagnostic=diagnostic)
+            except InvalidCandidate:
+                reason = "invalid_screen"
+                break
             bounds = search.bounds(diag['blocks'])
             if diag.get("n_powers"):
                 bounds = np.vstack((bounds, [[1., 2.]] * diag["n_powers"]))

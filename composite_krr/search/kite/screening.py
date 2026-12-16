@@ -11,6 +11,7 @@ from composite_krr.kernels.bandwidth import (
     _positive_finite_median,
 )
 from composite_krr.kernels.metrics import decode, families_for, metric_of, powers
+from composite_krr.search.kite.objective import FoldCholeskyError, InvalidCandidate, fold_mean
 
 FAMILIES = ("rbf", "laplacian", "matern32", "matern52", "rational_quadratic")
 MAX_TERMS = 16
@@ -74,7 +75,7 @@ def slopes(source, index, candidates, vectors, baseline):
         total = total + (dot(fold.validation_train_distances, g, True) - dot(fold.train_distances, v))
     result = (total / len(vectors)).cpu().numpy() - baseline
     if not np.isfinite(result).all():
-        raise FloatingPointError("Nonfinite G3 directional derivative.")
+        raise InvalidCandidate(None, "Nonfinite G3 directional derivative.")
     return result
 
 
@@ -173,14 +174,16 @@ def _quadratic(loss, slope, step, observed):
     return curvature, mass, -mass*(slope + .5*curvature*mass)
 
 
-def _probe(cache, point, epsilons, profile):
+def _probe(cache, point, epsilons, profile, journal, cycle):
     """Screening only. A failed factorization cannot win admission or initialization."""
-    from composite_krr.search.kite.objective import FoldCholeskyError, evaluate
+    from composite_krr.search.kite.objective import evaluate
     try:
         errors, loss, _ = evaluate(cache, point, gradient=False, epsilons=epsilons, profile=profile)
-    except FoldCholeskyError:
+    except (FoldCholeskyError, InvalidCandidate) as exc:
+        journal.append(dict(event="g4_probe_rejected", cycle=cycle, point=point,
+                            fold=exc.fold, reason=str(exc)))
         return None, None
-    return float(errors.mean()), float(loss)
+    return float(fold_mean(errors)), float(loss)
 
 
 def _rerank(base, extras, live, ranked, build, loss, evaluate_terms):
@@ -349,7 +352,7 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
     order, records = sorted(ranked), {}
     if admission:
         def evaluate_terms(terms):
-            return _probe(current(terms), point(terms), epsilons, profile)
+            return _probe(current(terms), point(terms), epsilons, profile, journal, cycle)
         order, records = _rerank(base, extras, live, ranked, builder("probe"), smooth_loss, evaluate_terms)
     added, admitted_slopes, masses = [], [], []
     admitted_profiles = set()
@@ -381,11 +384,11 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
 
     added = [(source_blocks[i], family) for i, family in added]
     if admission:
-        incumbent = float(errors.mean())
+        incumbent = float(fold_mean(errors))
         fraction, attempts = 0., []
         if admission == "c1b":
             start, fraction, attempts = _joint_start(start, len(live), masses, incumbent,
-                lambda trial: _probe(mix, trial, epsilons, profile))
+                lambda trial: _probe(mix, trial, epsilons, profile, journal, cycle))
         if diagnostics is not None:
             diagnostics["admission_probes"] = len(records) + len(attempts)
         journal.append(dict(event="g4_admission", cycle=cycle, strategy=admission,

@@ -377,6 +377,18 @@ reuses each fold's Cholesky factor. The smooth absolute loss uses epsilon
 equal to 0.0001 times the fold's training target scale. All selection uses
 exact mean validation MAE in original units, including line-search evaluations.
 
+For extreme residuals, KITE evaluates the same smoothed absolute loss
+`hypot(error, epsilon) - epsilon` without squaring large values. Near zero
+it rationalizes the subtraction. The adjoint normalizes the residual before
+multiplying by a large inverse slope. This also covers the exponential tails
+at bounded Yeo–Johnson powers 0 and 2. Bounding the power does not bound
+the inverse prediction. No predictions are clipped by the loss.
+
+A genuinely nonfinite prediction, loss or derivative rejects the candidate.
+The [journal](search-evidence.md) records the reason and fold when known.
+A search with no valid Sobol point fails before refinement. G4 still requires
+enough valid starts and retains its existing Cholesky retry policy.
+
 The optional `"g1_adaptive"` arm uses the same sibling control. After the Sobol
 screen, it sets epsilon separately for each fold to 1% of that fold's MAE at
 the best overall screen point, clipped to [1e-12, 1e-6] times the original

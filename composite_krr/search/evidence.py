@@ -132,6 +132,15 @@ class SearchJournal:
                 "history_path": self.history.name, "summary_path": self.summary.name}
 
 
+def split_statistics(scores):
+    """Keep the usual reduction order unless the sum or variance may overflow."""
+    scale = float(np.max(np.abs(scores)))
+    if scale > (np.finfo(float).max / scores.size)**.5 / 2:
+        scaled = scores / scale
+        return float(scaled.mean() * scale), float(scaled.std() * scale)
+    return float(scores.mean()), float(scores.std())
+
+
 class StageJournal:
     def __init__(self, parent, name, *, requested_trials, bounds, estimator, n_components):
         self.parent, self.name = parent, name
@@ -158,7 +167,7 @@ class StageJournal:
             params = dict(params, kernel_types=self.families)
         scores = np.asarray(split_scores, dtype=float)
         valid = scores.size > 0 and bool(np.all(np.isfinite(scores)))
-        score = float(scores.mean()) if valid else None
+        score, std = split_statistics(scores) if valid else (None, None)
         self.n_trials += 1
         self.failed_trials += int(not valid)
         self.parent.n_trials += 1
@@ -172,7 +181,7 @@ class StageJournal:
         record = {"event": "trial", "trial": self.parent.n_trials, "stage": self.name,
                   "stage_trial": stage_trial or self.n_trials, "params": params,
                   "split_scores": scores, "mean_score": score,
-                  "std_score": float(scores.std()) if valid else None,
+                  "std_score": std,
                   "status": "complete" if valid else "invalid",
                   "failed_fold_indices": np.flatnonzero(~np.isfinite(scores)),
                   "improved": improved, "best_score": self.parent.best_score,
