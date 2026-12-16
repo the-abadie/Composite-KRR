@@ -16,6 +16,7 @@ from composite_krr.search.kite.convergence import (
     low_gain,
     residual,
 )
+from composite_krr.search.kite.diagnostics import ScreenTrace, check_details, stopping_summary
 from composite_krr.search.kite.multistart import _starts
 from composite_krr.search.kite.objective import InvalidCandidate
 from composite_krr.search.kite.refinement import Limit, Local
@@ -85,7 +86,7 @@ def early_expansions(search, challenger, screen, budget):
             score, incumbent = search.branches[branch]
             search.event("g4_beam_branch", cycle=cycle, branch=branch, initial_mae=-score)
             try:
-                mix, blocks, point, diag = screen(incumbent, cycle)
+                mix, blocks, point, diag = screen(incumbent, cycle, branch=branch)
             except InvalidCandidate:
                 continue
             key = (branch, tuple(blocks), tuple(mix.kernel_types), tuple(point))
@@ -160,25 +161,29 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
 
     search.progress('initial refinement')
     extras, gains = {}, []
+    instrument = getattr(clock, "screening_diagnostics", False)
+    last_check_details = None
 
-    def screen(screened, cycle, *, diagnostic=False):
+    def screen(screened, cycle, *, diagnostic=False, branch=None):
         try:
-            return run_screen(screened, cycle, diagnostic=diagnostic)
+            return run_screen(screened, cycle, diagnostic=diagnostic, branch=branch)
         except InvalidCandidate as exc:
             search.rejected += 1
             search.event("g4_rejected", method="screen", cycle=cycle, params=screened,
                          fold=exc.fold, reason=str(exc))
             raise
 
-    def run_screen(screened, cycle, *, diagnostic):
+    def run_screen(screened, cycle, *, diagnostic, branch):
         mark(f"screen_{cycle}")
-        diag = {}
+        diag: dict = {}
         profile = getattr(clock, 'profile', None)
-        with profile.phase('screen_inclusive') if profile else nullcontext():
+        trace = ScreenTrace(source_blocks) if instrument else None
+        with (trace.measure(search, cache, extras) if trace else nullcontext(),
+              profile.phase('screen_inclusive') if profile else nullcontext()):
             mix, blocks, x = expand(cache, extras, screened, prefix, legal,
                                     build_alternate, lambda: False, journal, cycle, search.smoothing,
                                     diagnostics=diag, profile=profile, strategy=strategy, source_blocks=source_blocks,
-                                    centers=gamma_centers,
+                                    centers=gamma_centers, trace=trace,
                                     score_incumbent=search.score if enabled("fp64_retry") else None,
                                     screening=getattr(budget, "screening_strategy", None),
                                     restore=getattr(budget, "refinement_strategy", None) == "r3",
@@ -189,6 +194,11 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
             search.probes += diag['admission_probes']
         search.screens += 1
         search.gradients += 1
+        if trace:
+            diag["screen_seconds"] = trace.cost["seconds"]
+            search.event("g4_screen_cost", cycle=cycle, screen_id=search.screens,
+                         branch=search.lead if branch is None else branch, diagnostic=diagnostic,
+                         **trace.cost)
         return mix, blocks, x, diag
 
     if getattr(budget, "refinement_strategy", None) == "r3":
@@ -228,8 +238,18 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
             pg = residual(diag['point'], diag['gradient']/scale, bounds)
             slope = None if diag['min_slope'] is None else diag['min_slope']/scale
         passed = converged(pg, slope, gains)
+        details = {}
+        if instrument:
+            details = dict(trial=journal.best_trial, branch=search.lead, screen_id=search.screens,
+                           diagnostic=diagnostic, trigger=reason if diagnostic else None,
+                           screen_seconds=0. if reuse else diag["screen_seconds"],
+                           screen_evaluations=int(not reuse), last_slsqp=search.last_slsqp,
+                           **check_details(pg, slope, gains))
+            last_check_details = dict(cycle=cycle, projected_inf=pg, min_relative_slope=slope,
+                                      converged=passed, capacity=diag["capacity"], reused_screen=reuse, **details)
         search.event('g4_check', cycle=cycle, projected_inf=pg, min_relative_slope=slope,
-                     gains=gains, converged=passed, reused_screen=reuse, capacity=diag['capacity'], added=diag['added'])
+                     gains=gains, converged=passed, reused_screen=reuse, capacity=diag['capacity'],
+                     added=diag['added'], **details)
         if passed:
             reason = 'converged'
             break
@@ -285,7 +305,11 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         with using([]):
             exact = rebuild_distances(template, blocks, families, build_alternate)
             finish_exact(search, exact, blocks, point, len(gains), budget.cycle_evaluations, reason)
-    search.event('g4_end', reason=reason, gains=gains)
+    ending = {}
+    if instrument:
+        ending["stopping"] = stopping_summary(search, reason, last_check_details)
+        journal.settings.update(ending)
+    search.event('g4_end', reason=reason, gains=gains, **ending)
     search.progress('stop %s (%d rejected)', reason, search.rejected)
     search.stage.finish(stop_reason=reason)
     attach_random_search_history(search.best, scoring='neg_mean_absolute_error')

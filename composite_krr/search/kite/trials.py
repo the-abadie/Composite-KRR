@@ -43,6 +43,7 @@ class Search:
         self.last_progress = 0.0
         self.smoothing = [1e-4*_fold_scale(f) for f in base.folds]
         self.gradients = self.screens = self.rejected = self.probes = self.retries = 0
+        self.last_slsqp = None
         self.slsqp_stats = dict(calls=0, successes=0, success_no_step=0,
                                 success_high_residual=0, success_no_step_high_residual=0,
                                 success_unknown_residual=0)
@@ -67,6 +68,11 @@ class Search:
         if event == 'g4_slsqp_end':
             stats = self.slsqp_stats
             stats['calls'] += 1
+            if getattr(self.clock, "screening_diagnostics", False):
+                self.last_slsqp = dict(call=stats["calls"], incumbent_trial=self.journal.best_trial,
+                    **{k: kwargs[k] for k in ("branch", "cycle", "status", "success", "reason",
+                                               "end_projected_inf", "success_high_residual")})
+                kwargs.update(call=stats["calls"], incumbent_trial=self.journal.best_trial)
             if kwargs['success']:
                 stats['successes'] += 1
                 stats['success_no_step'] += kwargs['success_no_step']

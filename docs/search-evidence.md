@@ -49,6 +49,46 @@ The bandwidth priors and initial search bounds follow `active_blocks` order.
 Trial and selected `kernel_blocks`, screen directions, admission probes and
 restart block indices always reference the original configuration.
 
+### Screening diagnostics
+
+For a configured G4 run, enable the trace with
+`kite.py run run.json --set reporting.screening_diagnostics=true`.
+To request a separate final check, add
+`--set search.g4_budget.final_diagnostic_screen=true` in a fresh output
+directory. Both flags default to false. Neither changes the trial budget.
+
+Every completed fresh screen produces a `g4_screen_cost` event. Use
+`screen_id` to join it to `g4_check`. A rejected screen produces
+`g4_rejected` without a completed cost or stationarity check.
+The two R3 branches have independent costs before
+the first global check. Group by cycle and branch, and keep events with
+`diagnostic=true` separate when comparing routine work.
+
+| Field | Unit and scope |
+|---|---|
+| `seconds` | Wall time around expansion including incumbent solve, ranking, probes, admission and screen journaling. CUDA synchronizes at both boundaries. This overlaps the optional `screen_inclusive` profile. |
+| `fold_builds`, `builds` | One build produces training and validation distances for one block, metric and fold. Groups give original block index, metric, fold count and purpose (`stage`, `admit`, `restore`, `probe` or `retry`). Admission can rebuild a staged geometry. Initial cache construction precedes screening. |
+| `cache_hits` | One hit per block and metric group ranked from the base or extra cache, even when several profiles share it. |
+| `host_to_device_bytes`, `device_to_host_bytes` | Distance payloads crossing the host boundary, including temporary staging, repeated streams and residency changes. Same-device operations count zero. Excludes features, model vectors, scalar results and allocator overhead. |
+| `before`, `after` | Stored base and extra geometry counts and distance bytes on host and device. Counts packed storage once per geometry and excludes temporary workspaces. |
+
+Each `g4_check` names the screened incumbent trial and the latest SLSQP
+call, including its branch, status and endpoint residual. The solver may
+have returned a different point or worked on another branch. Inspect
+`projected_ok`, `slope_ok` and `gains_ok` separately. A reused check
+references the original screen and charges zero `screen_seconds` and
+`screen_evaluations`. A fresh final screen costs one objective and one
+gradient, with `trigger` recording the stop that requested it. An earlier
+duplicate stall or convergence can end the search without that screen.
+
+Read `g4_end.stopping` or `search_summary.json` → `settings.stopping`.
+If the winning trial changed after `last_check`, including during FP64
+finishing, `checked` is false and stationarity is `unchecked`. Otherwise
+`failed` identifies a violated gradient or slope tolerance, `incomplete`
+means a missing slope with an acceptable gradient, and `passed` means both
+local tests passed. Only the existing `converged` reason also certifies the
+gain test. Solver success alone certifies none of these conditions.
+
 ### SLSQP termination
 
 In `search_summary.json`, `settings.slsqp` counts calls and successes. Inspect
