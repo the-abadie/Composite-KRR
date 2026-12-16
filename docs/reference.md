@@ -21,9 +21,10 @@ model serialized with earlier import paths, use its recorded engine revision.
 
 ## Search controls and evidence
 
-**[KITE 1.1 standard](../presets/kite-1.1.json)** adds optional descriptor
-clipping to KITE 1.0. Follow the [release instructions](#kite-11-release)
-to generate a run and identify its preprocessing and memory settings.
+**[KITE 1.2 standard](../presets/kite-1.2.json)** reuses staged screening
+distances across cycles with a 256 MiB host cap per search. It keeps
+the [KITE 1.1](#kite-11-release) preprocessing, precision and search budget.
+See [cache options](#reusing-staged-g4-distances) to resize or disable it.
 
 When a structured config omits search settings, Staged Bayes uses random stages 200/200/50 and four 50-trial
 recentered Bayesian rounds (650 evaluations total), with 0.6-decade local
@@ -646,16 +647,26 @@ measure wall-time savings.
 
 #### Reusing staged G4 distances
 
-For example, add `"screening_cache_bytes": 268435456` to the existing
-`search.g4_budget` to retain up to 256 MiB of alternate distances in host
-RAM through admission. Zero or omission disables reuse. An admitted geometry
-can then be copied to the active set without repeating fold preprocessing
-and distance construction. This trades host RAM and a host-to-device copy
-for a possible time saving. By default the cache drops its references after each screen.
-To keep the same bounded store across cycles of one search, also set
-`"screening_cache_across_cycles": true`. This requires a positive limit.
-Each hit reuses the distances and fold medians while recomputing slopes
-at the current incumbent. The store is released before any final rescore.
+The `kite-1.2` template sets `search.g4_budget.screening_cache_bytes`
+to `268435456` (256 MiB) and `screening_cache_across_cycles` to `true`.
+A cache hit can avoid repeating fold preprocessing and distance construction.
+Admission copies the selected geometry into the active set. Subsequent
+screens reuse distances and fold medians while recomputing slopes at
+the current incumbent. The store is released before any final rescore.
+
+| Override on a 1.2 template | Effect |
+|---|---|
+| `--set search.g4_budget.screening_cache_bytes=67108864` | Retain up to 64 MiB per search across cycles. |
+| `--set search.g4_budget.screening_cache_bytes=0` | Disable both admission and cross-cycle reuse. |
+| `--set search.g4_budget.screening_cache_across_cycles=false` | Reuse through admission only, then drop the retained entries after each screen. |
+
+Use the same fields in JSON or pass overrides to `kite.py run`, `validate`
+or `resolve`. An explicit zero overrides the lifetime switch and the
+resolved configuration omits both inactive fields. Configurations that
+omit both fields, including the released 1.0 and 1.1 presets, keep reuse
+disabled. For a custom configuration, provide a positive byte limit to
+enable admission reuse and set the lifetime switch to true for reuse
+across cycles. Multiple concurrent searches each have their own limit.
 
 A single entry holds one descriptor and metric across all ordered folds,
 including train/train panels, validation/train distances and bandwidth
@@ -1190,11 +1201,11 @@ materializing the exact `N x N` training kernel.
 ### Software and preset identity
 
 Use `.venv/bin/python kite.py --version` for the software version.
-`kite.py template` currently starts from `kite-1.1`. Choose a starting
+`kite.py template` currently starts from `kite-1.2`. Choose a starting
 point explicitly when comparing variants.
 
 ```bash
-.venv/bin/python kite.py template --preset kite-1.1 --output candidate.json
+.venv/bin/python kite.py template --preset kite-1.2 --output candidate.json
 .venv/bin/python kite.py template --preset staged-bayes --output control.json
 .venv/bin/python kite.py validate candidate.json --no-check-paths
 ```

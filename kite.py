@@ -2,7 +2,7 @@
 
 import krr_cli
 
-DEFAULT_PRESET = "kite-1.1"
+DEFAULT_PRESET = "kite-1.2"
 
 
 def main(argv=None):

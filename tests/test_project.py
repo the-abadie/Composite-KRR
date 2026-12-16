@@ -41,6 +41,7 @@ class ProjectTests(unittest.TestCase):
         for preset, digest in {
             "kite-1.0": "b9b5303e370d6c2900aa8b3f08d234e4c3628c338e931b0d0a0fd6a9f5ae6e7b",
             "kite-1.1": "c0ab235001e5b794ef043659423c160b09c21938fd19d679d51ae6acf4c4bf43",
+            "kite-1.2": "3866ac95576d9bbb6ecb0aa035ccaa27b42273ce2ec4faf8080984dcfe1d76de",
         }.items():
             with self.subTest(preset=preset):
                 data = (ROOT / f"presets/{preset}.json").read_bytes()
@@ -48,7 +49,32 @@ class ProjectTests(unittest.TestCase):
                 declared = generate(kite, "--preset", preset)
                 self.assertEqual(declared.pop("template_preset"), preset)
                 self.assertEqual(declared, json.loads(data))
-        self.assertEqual(generate(kite), generate(kite, "--preset", "kite-1.1"))
+        self.assertEqual(generate(kite), generate(kite, "--preset", "kite-1.2"))
+
+    def test_12_cache_is_the_only_recipe_change_and_zero_opts_out(self):
+        previous = generate(kite, "--preset", "kite-1.1")
+        current = generate(kite)
+        cache = current["search"]["g4_budget"]
+        self.assertEqual(cache["screening_cache_bytes"], 256 * 2**20)
+        self.assertIs(cache["screening_cache_across_cycles"], True)
+        config = KRRConfig.from_mapping(current)
+        resized = config.with_overrides({"search.g4_budget.screening_cache_bytes": 64 * 2**20})
+        self.assertEqual(resized.spec.search.g4_budget.screening_cache_bytes, 64 * 2**20)
+        self.assertTrue(resized.spec.search.g4_budget.screening_cache_across_cycles)
+        admission = config.with_overrides({"search.g4_budget.screening_cache_across_cycles": False})
+        self.assertFalse(admission.spec.search.g4_budget.screening_cache_across_cycles)
+        self.assertEqual(admission.spec.search.g4_budget.screening_cache_bytes, 256 * 2**20)
+
+        disabled = config.with_overrides({"search.g4_budget.screening_cache_bytes": 0})
+        self.assertFalse(disabled.spec.search.g4_budget.screening_cache_across_cycles)
+        self.assertEqual(disabled.spec.search.g4_budget.screening_cache_bytes, 0)
+        self.assertEqual(disabled.spec.template_preset, "kite-1.2")
+        effective = disabled.spec.model_dump(mode="json")
+        for name in ("run_name", "output", "template_preset"):
+            self.assertNotEqual(effective.pop(name), previous.pop(name))
+        self.assertEqual(effective, previous)
+        self.assertEqual(generate(krr_cli, "--preset", "kite-1.2"), json.loads(
+            (ROOT / "presets/kite-1.2.json").read_bytes()))
 
     def test_staged_bayes_and_unlabelled_configs(self):
         self.assertEqual(generate(krr_cli), template())
