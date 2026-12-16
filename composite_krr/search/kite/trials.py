@@ -8,8 +8,9 @@ import numpy as np
 
 from composite_krr.cv.memory import enabled, using
 from composite_krr.kernels.metrics import at_point, metric_of
+from composite_krr.search.evidence import split_statistics
 from composite_krr.search.kite.convergence import GAIN_TOL, PG_TOL, SLOPE_TOL
-from composite_krr.search.kite.objective import FoldCholeskyError, _fold_scale, evaluate
+from composite_krr.search.kite.objective import FoldCholeskyError, InvalidCandidate, _fold_scale, evaluate, fold_mean
 
 logger = logging.getLogger("search")
 
@@ -100,15 +101,16 @@ class Search:
                 try:
                     results.append(evaluate(exact, x, gradient=vectors is not None,
                                             epsilons=[self.smoothing[i]], adjoints=vectors, profile=self.profile))
-                except FoldCholeskyError as exc:
-                    raise FoldCholeskyError(i, str(exc)) from exc
+                except (FoldCholeskyError, InvalidCandidate) as exc:
+                    raise type(exc)(i, str(exc)) from exc
                 del exact
         errors, losses, gradients = zip(*results)
-        gradient = np.mean(gradients, axis=0)
+        gradient = fold_mean(gradients)
         if deferred:
             vectors.exact_gradient = gradient
-        self.event("g4_fp64_recovered", method=method, fold=failed_fold, retry=self.retries, mae=float(np.mean(errors)))
-        return np.concatenate(errors), float(np.mean(losses)), gradient
+        errors = np.concatenate(errors)
+        self.event("g4_fp64_recovered", method=method, fold=failed_fold, retry=self.retries, mae=float(fold_mean(errors)))
+        return errors, float(fold_mean(losses)), gradient
 
     def trial(self, cache, blocks, x, branch, cycle, method, vectors=None):
         cache = at_point(cache, x)
@@ -118,7 +120,7 @@ class Search:
                       kernel_blocks=[self.source_blocks[i] for i in blocks])
         try:
             errors, loss, _ = self.score(cache, blocks, x, vectors, deferred=vectors is not None, method=method)
-        except FoldCholeskyError as exc:
+        except (FoldCholeskyError, InvalidCandidate) as exc:
             self.rejected += 1
             if vectors is not None:
                 vectors.clear()
@@ -130,11 +132,11 @@ class Search:
         self.stage.trial(params, -errors, branch=int(branch), cycle=cycle, method=method,
                          smooth_loss=loss, **counts)
         full = {self.prefix+k: v for k, v in params.items()}
-        score = -float(errors.mean())
+        score, std = split_statistics(-errors)
         history = self.best.cv_results_
         history['params'].append(full)
         history['mean_test_score'].append(score)
-        history['std_test_score'].append(float(errors.std()))
+        history['std_test_score'].append(std)
         if self.refinement == 'r3' and cycle <= 2:
             if branch not in self.branches or score > self.branches[branch][0]:
                 self.branches[branch] = (score, full)

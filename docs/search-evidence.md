@@ -14,7 +14,7 @@ summarizes these events. A partial journal can end before refitting or scoring.
 | Evidence | Interpretation |
 |---|---|
 | `kernel_block_selection` | G3 and G4 record active and excluded zero-based descriptor indices and excluded IDs before estimating bandwidths. The same fields appear under `settings.kernel_block_selection` in the summary. |
-| `trial`, `g4_rejected` | A scored trial has parameters and fold scores. A rejected factorization consumes evaluation budget without a scored trial. |
+| `trial`, `g4_rejected` | A scored trial has parameters and fold scores. A failed factorization or nonfinite evaluation consumes a slot and records its reason without a scored trial. |
 | `g3_screen`, `g4_check` | A fresh screen reports additions and pruning. A check can reuse a screen when the incumbent is unchanged. |
 | `g4_admission`, `g4_expansion_step` | Admission probes are additional objective calls. Adam expansion probes use the local allowance. An accepted fraction refers to that expansion event only. |
 | `g4_gradient`, `g4_local_end` | Gradient work and a local solver stopping reason. Other starts or cycles may follow. |
@@ -28,6 +28,14 @@ In [G4's counters](../composite_krr/search/kite/trials.py), `objective_evaluatio
 fresh screens, rejected evaluations and admission probes. Gradient calls have
 their own counter. Read the last complete event on the relevant timer.
 A job's elapsed time also includes startup, distance caching, refit and reporting.
+
+A rejected admission attempt emits `g4_probe_rejected` and counts once
+under admission probes. If the incumbent cannot supply a finite expansion
+gradient, `invalid_screen` ends expansion and preserves its exact CV score.
+Extreme adjoints may require an early contraction to check finiteness before
+recording a trial. A later Jacobian request reuses that result. Time-budgeted
+G1 through G3 runs record invalid trials as `g1_rejected` and skip them when
+choosing starts. A failed G3 screen emits `g3_screen_rejected`.
 
 The `low_gain` stop uses the fractional CV MAE reductions in `g4_cycle_end`
 and records them in `g4_end.gains`. By default it skips the next screen, so the last
