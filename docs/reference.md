@@ -709,6 +709,12 @@ when the low-gain rule fires.
 The check can report `converged` and leaves the selected model intact.
 Compare time to accuracy using only exact inner-CV trials.
 
+For per-cycle distance costs and the last check on the winning trial, set
+`reporting.screening_diagnostics=true` in a G4 run. It defaults to false
+and is omitted from canonical JSON when disabled. This switch observes the
+existing screens. The [journal guide](search-evidence.md#screening-diagnostics)
+explains the counters and the separate final-screen option.
+
 Use one named target, a fixed seed, original-space negative MAE, float64
 exact PyTorch KRR, device or `device_packed` caching and additive RBF or
 Laplacian starting kernels. The [target options](#time-matched-gradient-searches)

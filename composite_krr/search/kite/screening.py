@@ -4,7 +4,7 @@ from math import fsum
 
 import numpy as np
 
-from composite_krr.cv.memory import balance_validation, enabled, set_resident
+from composite_krr.cv.memory import balance_validation, enabled, record_transfer, set_resident
 from composite_krr.kernels.bandwidth import (
     _gamma_center_from_distance_medians,
     _gamma_centers_from_distance_cache,
@@ -67,6 +67,7 @@ def slopes(source, index, candidates, vectors, baseline):
             # For host-staged candidates only the current matrix enters VRAM.
             data = dist[index]
             if not (validation and enabled("stream_validation")):
+                record_transfer(data, c.device)
                 data = data.to(device=c.device, dtype=c.dtype)
             return _contract([data] * count, left, c, gammas, [0.] * count,
                              families, weights_only=True)
@@ -148,6 +149,8 @@ def _stream_alternate(base, build, i, families, bounds, vectors, baseline, multi
         saved = getattr(fold, "prior_medians", ())
         medians.append(saved[0] if saved and saved[0] is not None
                        else _positive_finite_median(train, device=train.device))
+        record_transfer(train, "cpu")
+        record_transfer(valid, "cpu")
         staged.append(replace(fold, train_distances=[train.to(device="cpu", dtype=train.dtype)],
                               validation_train_distances=[valid.cpu()]))
         del source, fold, train, valid
@@ -245,9 +248,13 @@ def _joint_start(x, n, masses, incumbent, probe):
 
 def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, epsilons, *,
            diagnostics=None, profile=None, strategy=None, channels=None, admission=None, source_blocks=None,
-           restore=False, screening=None, centers=None, score_incumbent=None):
+           restore=False, screening=None, centers=None, score_incumbent=None, trace=None):
     """Prune zeroes, rank inactive families with one shared adjoint per fold and admit up to four."""
     from composite_krr.search.kite.objective import evaluate
+
+    def builder(purpose):
+        return trace.builder(build, purpose) if trace else build
+
     original = params[prefix+"kernel_weights"]
     params = prune_mixture(params, prefix)
     # Public parameters and journal entries always refer to the original descriptor order.
@@ -279,7 +286,7 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
         for i, family, _, _ in live:
             key = i, metric_of(family)
             if key in needed and key not in extras:
-                extras[key] = build(i, family)
+                extras[key] = builder("restore")(i, family)
 
     def point(terms):
         return np.r_[np.log(params[prefix+"alpha"]), np.log([r[2] for r in terms]),
@@ -320,11 +327,13 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
                 continue
             alternate = metric != metric_of(base.kernel_types[i])
             if alternate and key not in extras:
-                gamma, values = _stream_alternate(base, build, i, families, legal[i], vectors, baseline,
+                gamma, values = _stream_alternate(base, builder("stage"), i, families, legal[i], vectors, baseline,
                                                   multiscale)
                 candidates = _candidates(families, gamma, legal[i], multiscale)
             else:
                 source, index = (extras[key], 0) if alternate else (base, i)
+                if trace:
+                    trace.hits["extra" if alternate else "base"] += 1
                 gamma = centers[i]
                 if peers:
                     _, gamma, peer = max(peers)
@@ -341,7 +350,7 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
     if admission:
         def evaluate_terms(terms):
             return _probe(current(terms), point(terms), epsilons, profile)
-        order, records = _rerank(base, extras, live, ranked, build, smooth_loss, evaluate_terms)
+        order, records = _rerank(base, extras, live, ranked, builder("probe"), smooth_loss, evaluate_terms)
     added, admitted_slopes, masses = [], [], []
     admitted_profiles = set()
     for slope, i, family, gamma in order:
@@ -354,7 +363,7 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
         if other_metric(base, i, family) and key not in extras:
             if len(extras) >= metric_limit or expired():
                 continue
-            extras[key] = build(i, family)
+            extras[key] = builder("admit")(i, family)
         if enabled("active_set") and not other_metric(base, i, family) and i not in live_base:
             set_resident(base, i, True)
             live_base.add(i)

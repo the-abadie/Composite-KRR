@@ -42,6 +42,27 @@ class Policy:
 
 
 _current = ContextVar("cv_memory", default=None)
+_transfers: ContextVar[Counter | None] = ContextVar("distance_transfers", default=None)
+
+
+@contextmanager
+def distance_transfers():
+    """Count distance payloads across nested cache policies, including FP64 retries."""
+    counts = Counter(host_to_device_bytes=0, device_to_host_bytes=0)
+    token = _transfers.set(counts)
+    try:
+        yield counts
+    finally:
+        _transfers.reset(token)
+
+
+def record_transfer(matrix, destination):
+    counts = _transfers.get()
+    if counts is None:
+        return
+    host = matrix.device.type == "cpu"
+    if host != (str(destination) == "cpu"):
+        counts["host_to_device_bytes" if host else "device_to_host_bytes"] += matrix.nbytes
 
 
 @contextmanager
@@ -123,6 +144,7 @@ def set_resident(base, index, resident):
             device = fold.y_train_transformed.device if resident else require_torch().device("cpu")
             if d.device != device:
                 count("restored_bytes" if resident else "evicted_bytes", d.nbytes)
+                record_transfer(d, device)
                 bank[index] = d.to(device=device, dtype=d.dtype)
 
 
@@ -130,6 +152,7 @@ def validation_host(data):
     if data.device.type == "cpu":
         return data
     # Synchronous D2H before the producer releases this cache entry.
+    record_transfer(data, "cpu")
     return require_torch().empty_like(data, device="cpu", pin_memory=True).copy_(data)
 
 
@@ -163,6 +186,8 @@ def balance_validation(sources):
     for keep, fold, i, device in sorted(moves, key=lambda move: move[0]):
         matrix = fold.validation_train_distances[i]
         count("validation_restored_bytes" if keep else "validation_offloaded_bytes", matrix.nbytes)
+        if keep:
+            record_transfer(matrix, device)
         fold.validation_train_distances[i] = matrix.to(device) if keep else validation_host(matrix)
 
 
@@ -171,6 +196,7 @@ def compute_matrix(matrix, device):
     if matrix.device == device:
         return matrix
     count("streamed_bytes", matrix.nbytes)
+    record_transfer(matrix, device)
     return matrix.to(device, non_blocking=True)
 
 
@@ -202,6 +228,7 @@ def slabs(matrix, device, elements=2**22):
                 ready = copy.record_event()
             compute.wait_event(ready)
             count("streamed_bytes", src.nbytes)
+            record_transfer(src, device)
             yield start, tile
             consumed[k] = compute.record_event()
     finally:
