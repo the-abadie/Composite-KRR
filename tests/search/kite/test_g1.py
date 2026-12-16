@@ -92,6 +92,8 @@ class G1Tests(unittest.TestCase):
 
     def test_pair(self):
         from composite_krr.search.kite.budget import SearchClock
+        from composite_krr.search.kite.screening import PRUNE_WEIGHT
+
         with TemporaryDirectory() as directory:
             root = Path(directory)
             x = np.random.default_rng(2).normal(size=(45, 3))
@@ -116,8 +118,15 @@ class G1Tests(unittest.TestCase):
                 self.assertAlmostEqual(s["selected"]["score"], s["best_score"])
                 if arm == "g3":
                     self.assertEqual(s["selected"]["stage"], "G3")
-                    self.assertEqual(s["selected"]["params"]["regressor__kernel_blocks"],
-                                     s["best_params"]["kernel_blocks"])
+                    # The journal keeps the full CV trial. The refit drops inactive terms.
+                    trial = s["best_params"]
+                    live = [i for i, weight in enumerate(trial["kernel_weights"]) if weight >= PRUNE_WEIGHT]
+                    for key in ("kernel_blocks", "kernel_types", "gammas"):
+                        self.assertEqual(s["selected"]["params"]["regressor__" + key],
+                                         [trial[key][i] for i in live])
+                    weights = np.array(trial["kernel_weights"])[live]
+                    np.testing.assert_allclose(s["selected"]["params"]["regressor__kernel_weights"],
+                                               weights / weights.sum(), rtol=1e-14)
                 if arm in ("g2", "g25"):
                     self.assertEqual(s["selected"]["stage"], "G2.5" if arm == "g25" else "G2")
                     self.assertEqual(s["selected"]["params"]["regressor__kernel_types"],
