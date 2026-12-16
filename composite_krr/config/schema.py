@@ -236,6 +236,10 @@ class FamilySchedule(ConfigModel):
 
 
 class G4Budget(ConfigModel):
+    screening_cache_bytes: NonnegativeInt = Field(default=0, exclude_if=lambda v: not v,
+        description="Host distance payload limit for reusing staged alternates at admission. Zero disables reuse.")
+    screening_cache_across_cycles: bool = Field(default=False, exclude_if=lambda v: not v,
+        description="Keep the byte-limited alternate distance store across expansion screens in this search.")
     prune_trial_weights: bool = Field(default=False,
         description="Zero weights below 1e-12 and renormalize each local CV trial, retaining weight gradients.")
     low_gain_stopping: bool = Field(default=True,
@@ -265,6 +269,12 @@ class G4Budget(ConfigModel):
     initial_evaluations: Annotated[StrictInt, Field(ge=2)] = 160
     cycles: Annotated[StrictInt, Field(ge=2)] = 4
     cycle_evaluations: Annotated[StrictInt, Field(ge=2)] = 200
+
+    @model_validator(mode="after")
+    def valid_screening_cache(self):
+        if self.screening_cache_across_cycles and not self.screening_cache_bytes:
+            raise ValueError("Cross-cycle reuse requires a positive screening_cache_bytes limit.")
+        return self
 
 
 class SearchConfig(ConfigModel):

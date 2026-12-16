@@ -8,7 +8,7 @@ from composite_krr.kernels.metrics import metric_of
 from composite_krr.search.kite.convergence import GAIN_TOL, PG_TOL, SLOPE_TOL
 
 
-def residency(base, extras):
+def residency(base, extras, staging=None):
     """Measure stored distance payloads once per geometry, before mixture aliasing."""
     sizes = Counter(host_bytes=0, device_bytes=0)
     for cache in (base, *extras.values()):
@@ -16,6 +16,9 @@ def residency(base, extras):
             for bank in (fold.train_distances, fold.validation_train_distances):
                 for d in bank:
                     sizes["host_bytes" if d.device.type == "cpu" else "device_bytes"] += d.nbytes
+    if staging is not None:
+        # CPU promotion may alias live storage. Keep retention separate.
+        sizes["staged_host_bytes"] = staging.retained
     return dict(sizes, base_geometries=base.n_components, extra_geometries=len(extras))
 
 
@@ -35,10 +38,10 @@ class ScreenTrace:
         return measured
 
     @contextmanager
-    def measure(self, search, base, extras):
+    def measure(self, search, base, extras, staging=None):
         # Search.score can rebuild an incumbent in a nested full-precision policy.
         build = search.build
-        before = residency(base, extras)
+        before = residency(base, extras, staging)
         sync = search.clock.sync
         sync()
         started = perf_counter()
@@ -50,7 +53,7 @@ class ScreenTrace:
                 search.build = build
         sync()
         seconds = perf_counter() - started
-        self.cost = dict(seconds=seconds, **transfers, before=before, after=residency(base, extras),
+        self.cost = dict(seconds=seconds, **transfers, before=before, after=residency(base, extras, staging),
                          cache_hits=dict(self.hits), fold_builds=sum(self.builds.values()),
                          builds=[dict(block=i, metric=metric, purpose=purpose, folds=n)
                                  for (i, metric, purpose), n in self.builds.items()])

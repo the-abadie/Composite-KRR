@@ -17,6 +17,7 @@ from composite_krr.search.kite.convergence import (
     residual,
 )
 from composite_krr.search.kite.diagnostics import ScreenTrace, check_details, stopping_summary
+from composite_krr.search.kite.distances import ScreeningDistances
 from composite_krr.search.kite.multistart import _starts
 from composite_krr.search.kite.objective import InvalidCandidate
 from composite_krr.search.kite.refinement import Limit, Local
@@ -163,6 +164,11 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     extras, gains = {}, []
     instrument = getattr(clock, "screening_diagnostics", False)
     last_check_details = None
+    limit = getattr(budget, "screening_cache_bytes", 0)
+    staging = None
+    if limit or search.profile or instrument:
+        staging = ScreeningDistances(build_alternate, limit,
+                                     across_cycles=getattr(budget, "screening_cache_across_cycles", False))
 
     def screen(screened, cycle, *, diagnostic=False, branch=None):
         try:
@@ -178,12 +184,12 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         diag: dict = {}
         profile = getattr(clock, 'profile', None)
         trace = ScreenTrace(source_blocks) if instrument else None
-        with (trace.measure(search, cache, extras) if trace else nullcontext(),
+        with (trace.measure(search, cache, extras, staging) if trace else nullcontext(),
               profile.phase('screen_inclusive') if profile else nullcontext()):
             mix, blocks, x = expand(cache, extras, screened, prefix, legal,
                                     build_alternate, lambda: False, journal, cycle, search.smoothing,
                                     diagnostics=diag, profile=profile, strategy=strategy, source_blocks=source_blocks,
-                                    centers=gamma_centers, trace=trace,
+                                    centers=gamma_centers, trace=trace, staging=staging,
                                     score_incumbent=search.score if enabled("fp64_retry") else None,
                                     screening=getattr(budget, "screening_strategy", None),
                                     restore=getattr(budget, "refinement_strategy", None) == "r3",
@@ -289,6 +295,8 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         search.event('g4_cycle_end', cycle=cycle, gain=gains[-1], best_mae=-search.best.best_score_)
         search.progress('cycle %d/%d | +%.3f%% | %d terms',
                         cycle, budget.cycles, 100*gains[-1], len(blocks))
+    if staging is not None:
+        staging.clear()
     if enabled("fp64_finish"):
         # The terminal stage needs only the live mixture and fold target metadata.
         from composite_krr.search.kite.screening import prune_mixture

@@ -68,9 +68,9 @@ the first global check. Group by cycle and branch, and keep events with
 |---|---|
 | `seconds` | Wall time around expansion including incumbent solve, ranking, probes, admission and screen journaling. CUDA synchronizes at both boundaries. This overlaps the optional `screen_inclusive` profile. |
 | `fold_builds`, `builds` | One build produces training and validation distances for one block, metric and fold. Groups give original block index, metric, fold count and purpose (`stage`, `admit`, `restore`, `probe` or `retry`). Admission can rebuild a staged geometry. Initial cache construction precedes screening. |
-| `cache_hits` | One hit per block and metric group ranked from the base or extra cache, even when several profiles share it. |
+| `cache_hits` | One hit per block and metric group ranked from the base or extra cache, even when several profiles share it. With [screening reuse](reference.md#reusing-staged-g4-distances), `staged` counts groups ranked from retained matrices and `promotion` counts avoided admission, probe and restoration builds. Absent counts are zero. |
 | `host_to_device_bytes`, `device_to_host_bytes` | Distance payloads crossing the host boundary, including temporary staging, repeated streams and residency changes. Same-device operations count zero. Excludes features, model vectors, scalar results and allocator overhead. |
-| `before`, `after` | Stored base and extra geometry counts and distance bytes on host and device. Counts packed storage once per geometry and excludes temporary workspaces. |
+| `before`, `after` | Stored base and extra geometry counts and distance bytes on host and device. Counts packed storage once per geometry and excludes temporary workspaces. `staged_host_bytes` reports retained staging separately, as CPU tensors can also be live. Use `g3_screen.distances.peak_bytes` for the within-screen maximum. |
 
 Each `g4_check` names the screened incumbent trial and the latest SLSQP
 call, including its branch, status and endpoint residual. The solver may
