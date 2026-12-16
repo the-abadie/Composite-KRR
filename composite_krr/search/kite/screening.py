@@ -4,13 +4,14 @@ from math import fsum
 
 import numpy as np
 
-from composite_krr.cv.memory import balance_validation, enabled, set_resident
+from composite_krr.cv.memory import balance_validation, enabled, record_transfer, set_resident
 from composite_krr.kernels.bandwidth import (
     _gamma_center_from_distance_medians,
     _gamma_centers_from_distance_cache,
 )
 from composite_krr.kernels.metrics import decode, families_for, metric_of, powers
 from composite_krr.search.kite.distances import ScreeningDistances
+from composite_krr.search.kite.objective import FoldCholeskyError, InvalidCandidate, fold_mean
 
 FAMILIES = ("rbf", "laplacian", "matern32", "matern52", "rational_quadratic")
 MAX_TERMS = 16
@@ -71,13 +72,14 @@ def slopes(source, index, candidates, vectors, baseline, *, staging=None):
                 # Streamed validation is read once per candidate by _contract.
                 staging.stats["h2d_bytes"] += data.nbytes * (count if stream else 1)
             if not stream:
+                record_transfer(data, c.device)
                 data = data.to(device=c.device, dtype=c.dtype)
             return _contract([data] * count, left, c, gammas, [0.] * count,
                              families, weights_only=True)
         total = total + (dot(fold.validation_train_distances, g, True) - dot(fold.train_distances, v))
     result = (total / len(vectors)).cpu().numpy() - baseline
     if not np.isfinite(result).all():
-        raise FloatingPointError("Nonfinite G3 directional derivative.")
+        raise InvalidCandidate(None, "Nonfinite G3 directional derivative.")
     return result
 
 
@@ -164,14 +166,16 @@ def _quadratic(loss, slope, step, observed):
     return curvature, mass, -mass*(slope + .5*curvature*mass)
 
 
-def _probe(cache, point, epsilons, profile):
+def _probe(cache, point, epsilons, profile, journal, cycle):
     """Screening only. A failed factorization cannot win admission or initialization."""
-    from composite_krr.search.kite.objective import FoldCholeskyError, evaluate
+    from composite_krr.search.kite.objective import evaluate
     try:
         errors, loss, _ = evaluate(cache, point, gradient=False, epsilons=epsilons, profile=profile)
-    except FoldCholeskyError:
+    except (FoldCholeskyError, InvalidCandidate) as exc:
+        journal.append(dict(event="g4_probe_rejected", cycle=cycle, point=point,
+                            fold=exc.fold, reason=str(exc)))
         return None, None
-    return float(errors.mean()), float(loss)
+    return float(fold_mean(errors)), float(loss)
 
 
 def _rerank(base, extras, live, ranked, build, loss, evaluate_terms):
@@ -239,14 +243,19 @@ def _joint_start(x, n, masses, incumbent, probe):
 
 def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, epsilons, *,
            diagnostics=None, profile=None, strategy=None, channels=None, admission=None, source_blocks=None,
-           restore=False, screening=None, centers=None, score_incumbent=None, staging=None):
+           restore=False, screening=None, centers=None, score_incumbent=None, trace=None, staging=None):
     """Prune zeroes, rank inactive families with one shared adjoint per fold and admit up to four."""
     from composite_krr.search.kite.objective import evaluate
 
-    def promote(index, family):
+    if trace and staging is None:
+        staging = ScreeningDistances(build)
+    if staging is not None:
+        staging.start_screen(trace)
+
+    def promote(index, family, purpose="admit"):
         if staging is None:
             return build(index, family)
-        return staging.promote(base, index, family)
+        return staging.promote(base, index, family, purpose)
 
     original = params[prefix+"kernel_weights"]
     params = prune_mixture(params, prefix)
@@ -279,7 +288,7 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
         for i, family, _, _ in live:
             key = i, metric_of(family)
             if key in needed and key not in extras:
-                extras[key] = promote(i, family)
+                extras[key] = promote(i, family, "restore")
 
     def point(terms):
         return np.r_[np.log(params[prefix+"alpha"]), np.log([r[2] for r in terms]),
@@ -325,6 +334,8 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
                 candidates = _candidates(families, gamma, legal[i], multiscale)
             else:
                 source, index = (extras[key], 0) if alternate else (base, i)
+                if trace:
+                    trace.hits["extra" if alternate else "base"] += 1
                 gamma = centers[i]
                 if peers:
                     _, gamma, peer = max(peers)
@@ -340,8 +351,9 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
     order, records = sorted(ranked), {}
     if admission:
         def evaluate_terms(terms):
-            return _probe(current(terms), point(terms), epsilons, profile)
-        order, records = _rerank(base, extras, live, ranked, promote, smooth_loss, evaluate_terms)
+            return _probe(current(terms), point(terms), epsilons, profile, journal, cycle)
+        order, records = _rerank(base, extras, live, ranked, lambda i, f: promote(i, f, "probe"),
+                                 smooth_loss, evaluate_terms)
     added, admitted_slopes, masses = [], [], []
     admitted_profiles = set()
     for slope, i, family, gamma in order:
@@ -372,11 +384,11 @@ def expand(base, extras, params, prefix, legal, build, expired, journal, cycle, 
 
     added = [(source_blocks[i], family) for i, family in added]
     if admission:
-        incumbent = float(errors.mean())
+        incumbent = float(fold_mean(errors))
         fraction, attempts = 0., []
         if admission == "c1b":
             start, fraction, attempts = _joint_start(start, len(live), masses, incumbent,
-                lambda trial: _probe(mix, trial, epsilons, profile))
+                lambda trial: _probe(mix, trial, epsilons, profile, journal, cycle))
         if diagnostics is not None:
             diagnostics["admission_probes"] = len(records) + len(attempts)
         journal.append(dict(event="g4_admission", cycle=cycle, strategy=admission,

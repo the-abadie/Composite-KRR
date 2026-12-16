@@ -124,7 +124,7 @@ class DistanceTests(unittest.TestCase):
                         cycles=3, cycle_evaluations=20, metric_strategy="m4a")),
                     execution=dict(backend="pytorch", n_jobs=1, torch=dict(device="cpu"),
                                    distance_cache=dict(n_jobs=1, storage="device_packed")),
-                    reporting=dict(search_profile=True), output=dict(directory=str(out)), verbosity=0))
+                    reporting=dict(search_profile=True, screening_diagnostics=True), output=dict(directory=str(out)), verbosity=0))
                 if not limit:
                     with self.assertRaisesRegex(ValueError, "positive screening_cache_bytes"):
                         cfg.with_overrides({"search.g4_budget.screening_cache_across_cycles": True})
@@ -141,6 +141,13 @@ class DistanceTests(unittest.TestCase):
                 self.assertGreater(len(screens), 1)
                 stats = [r["distances"] for r in screens]
                 self.assertTrue(all(s["peak_bytes"] <= limit for s in stats))
+                costs = [r for r in events if r["event"] == "g4_screen_cost"]
+                for snapshot, cost in zip(stats, costs, strict=True):
+                    self.assertEqual(cost["fold_builds"], snapshot["fold_builds"])
+                    self.assertEqual(cost["cache_hits"].get("staged", 0), snapshot["screen_hits"])
+                    self.assertEqual(cost["cache_hits"].get("promotion", 0), snapshot["admission_hits"])
+                    self.assertEqual(cost["after"]["staged_host_bytes"], snapshot["retained_bytes"])
+                    self.assertEqual(cost["host_to_device_bytes"] + cost["device_to_host_bytes"], 0)
                 if label == "stress":
                     self.assertTrue(any(s["evictions"] and s["rebuilds"] for s in stats))
                 else:

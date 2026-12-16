@@ -28,6 +28,7 @@ class SearchClock:
         self.budget = None
         self.profile = None
         self.profile_enabled = spec.reporting.search_profile
+        self.screening_diagnostics = spec.reporting.screening_diagnostics
         if self.arm.startswith("g4"):
             self.limits = spec.search.g4_budget
             self.wasserstein_channels = {i: self.limits.wasserstein_channels[d.id]

@@ -133,7 +133,8 @@ class G4Tests(unittest.TestCase):
                         cycles=4, cycle_evaluations=40, metric_strategy='m4a')),
                     execution=dict(backend='pytorch', n_jobs=1, torch=dict(device='cpu'),
                                    distance_cache=dict(n_jobs=1, storage='device_packed')),
-                    reporting=dict(search_profile=True), output=dict(directory=str(out)), verbosity=0))
+                    reporting=dict(search_profile=True, screening_diagnostics=arm == 'r3'),
+                    output=dict(directory=str(out)), verbosity=0))
                 if arm == "r3":
                     with self.assertRaises(ValueError):
                         cfg.with_overrides({"search.g4_budget.cycle_evaluations": 41})
@@ -150,6 +151,9 @@ class G4Tests(unittest.TestCase):
                     early = [r for r in events if r['event']=='g4_beam_branch']
                     self.assertEqual([r['cycle'] for r in early], [1,1,2,2])
                     self.assertEqual(len({r['branch'] for r in early}), 2)
+                    costs = [r for r in events if r['event']=='g4_screen_cost' and r['cycle'] <= 2]
+                    self.assertEqual([(r['cycle'], r['branch']) for r in costs],
+                                     [(r['cycle'], r['branch']) for r in early])
                     for e in early:
                         rows = [r for r in trials if r['branch']==e['branch'] and r['cycle']<e['cycle']]
                         self.assertAlmostEqual(-max(r['mean_score'] for r in rows), e['initial_mae'])
@@ -680,9 +684,16 @@ class G4Tests(unittest.TestCase):
                     self.assertEqual([e['cycle'] for e in events if e['event']=='g4_check'], [1, 2])
                     diagnostic = root/'diagnostic'/arm/'seed_1'
                     run(cfg.with_overrides({'search.g4_budget.final_diagnostic_screen': True,
+                                            'reporting.screening_diagnostics': True,
                                             'output.directory': str(diagnostic)}))
                     checked = list(map(json.loads, (diagnostic/'search_history.jsonl').read_text().splitlines()))
                     self.assertEqual([e['cycle'] for e in checked if e['event']=='g4_check'], [1, 2, 3])
+                    stop = next(e['stopping'] for e in checked if e['event']=='g4_end')
+                    self.assertTrue(stop['checked'])
+                    self.assertEqual(stop['last_check']['trigger'], 'cycle_limit')
+                    final = stop['last_check']
+                    self.assertEqual(final['screen_evaluations'], int(not final['reused_screen']))
+                    self.assertEqual(final['screen_seconds'] > 0, not final['reused_screen'])
                     self.assertEqual([(e['params'], e['mean_score']) for e in trials],
                                      [(e['params'], e['mean_score']) for e in checked if e['event']=='trial'])
                     np.testing.assert_array_equal(np.load(out/'y_predictions.npy'),

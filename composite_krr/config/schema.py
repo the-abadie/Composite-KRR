@@ -396,6 +396,8 @@ class ReportingConfig(ConfigModel):
         description="Record G4 CUDA interval peaks and cache transfer bytes in runtime.cv_memory.")
     search_profile: bool = Field(default=False, exclude_if=lambda v: not v,
         description="Collect G4 phase timings and zero-weight work counters in search_summary.json.")
+    screening_diagnostics: bool = Field(default=False, exclude_if=lambda v: not v,
+        description="Trace G4 screening costs and final incumbent checks without requesting extra screens.")
     kernel_contributions: bool = False
     contribution_bayesian_trials: NonnegativeInt | None = None
     plot_max_samples: PositiveInt = Field(default=20000, description="Maximum held-out rows in diagnostic plots; full predictions and metrics are always saved.")
@@ -476,6 +478,8 @@ class RunConfig(ConfigModel):
             raise ValueError("reporting.memory_profile requires a G4 optimizer.")
         if self.reporting.search_profile and not g4:
             raise ValueError("reporting.search_profile requires a G4 optimizer.")
+        if self.reporting.screening_diagnostics and not g4:
+            raise ValueError("reporting.screening_diagnostics requires a G4 optimizer.")
         if g4 != (self.search.g4_budget is not None):
             raise ValueError("Specify search.g4_budget exactly for G4 searches.")
         if g4:
