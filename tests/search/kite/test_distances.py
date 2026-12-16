@@ -81,6 +81,28 @@ class DistanceTests(unittest.TestCase):
             self.assertEqual(stats["oversized"], int(limit > 0))
             self.assertEqual(stats["peak_bytes"], 0)
 
+    def test_cross_cycle_lru_and_search_isolation(self):
+        for normalization, dtype, size in [("standard", "float64", 320), ("none", "float64", 320),
+                                            ("standard", "float32", 160)]:
+            base, build = self.fixture(normalization, dtype)
+            staging = ScreeningDistances(build, 2 * size, across_cycles=True)
+            first = staging.stage(0, "laplacian", 2)
+            self.assertEqual(first.nbytes, size)
+            self.assertEqual(first.matrices[0][0].dtype, base.dtype)
+            self.assertEqual(first.matrices[0][0].dense()[0, 1], 2 if normalization == "standard" else 1)
+            staging.stage(1, "laplacian", 2)
+            self.assertEqual(staging.finish_screen()["retained_bytes"], 2 * size)
+            staging.start_screen()
+            self.assertIs(first, staging.stage(0, "l1:matern32", 2))
+            staging.stage(0, "mahalanobis:power:2.0", 2)
+            self.assertIn((0, "l1"), staging.entries)
+            self.assertNotIn((1, "l1"), staging.entries)
+            staging.stage(1, "laplacian", 2)
+            stats = staging.finish_screen()
+            self.assertEqual((stats["screen_hits"], stats["evictions"], stats["rebuilds"]), (1, 2, 1))
+            self.assertEqual(build.call_count, 8)
+            self.assertEqual(stats["peak_bytes"], 2 * size)
+
     def test_search_replay(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -88,7 +110,8 @@ class DistanceTests(unittest.TestCase):
             for name, data in [("x", x), ("z", x**2), ("y", x[:, 0] + x[:, 2]**2/4)]:
                 np.save(root / f"{name}.npy", data)
             reference = None
-            for label, limit in [("off", 0), ("admit", 200000)]:
+            for label, limit, keep in [("off", 0, False), ("admit", 200000, False),
+                                       ("across", 200000, True), ("stress", 21000, True)]:
                 out = root / label / "g4h20" / "seed_1"
                 cfg = KRRConfig.from_mapping(dict(
                     descriptors=[dict(id=k, path=str(root/f"{k}.npy"), kernel=f)
@@ -97,10 +120,14 @@ class DistanceTests(unittest.TestCase):
                     split=dict(mode="random", n_train=36, n_folds=3),
                     search=dict(paired_optimizer="g4h20", g4_budget=dict(starts=2, initial_evaluations=10,
                         expansion_strategy="decoupled", screening_strategy="s2", screening_cache_bytes=limit,
+                        screening_cache_across_cycles=keep,
                         cycles=3, cycle_evaluations=20, metric_strategy="m4a")),
                     execution=dict(backend="pytorch", n_jobs=1, torch=dict(device="cpu"),
                                    distance_cache=dict(n_jobs=1, storage="device_packed")),
                     reporting=dict(search_profile=True), output=dict(directory=str(out)), verbosity=0))
+                if not limit:
+                    with self.assertRaisesRegex(ValueError, "positive screening_cache_bytes"):
+                        cfg.with_overrides({"search.g4_budget.screening_cache_across_cycles": True})
                 run(cfg)
                 events = list(map(json.loads, (out/"search_history.jsonl").read_text().splitlines()))
                 screens = [r for r in events if r["event"] == "g3_screen"]
@@ -114,4 +141,10 @@ class DistanceTests(unittest.TestCase):
                 self.assertGreater(len(screens), 1)
                 stats = [r["distances"] for r in screens]
                 self.assertTrue(all(s["peak_bytes"] <= limit for s in stats))
-                self.assertEqual(any(s["admission_hits"] for s in stats), bool(limit))
+                if label == "stress":
+                    self.assertTrue(any(s["evictions"] and s["rebuilds"] for s in stats))
+                else:
+                    self.assertEqual(any(s["admission_hits"] for s in stats), bool(limit))
+                    self.assertEqual(any(s["screen_hits"] for s in stats), keep)
+                    if keep:
+                        self.assertFalse(any(s["rebuilds"] for s in stats))

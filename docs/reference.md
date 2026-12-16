@@ -639,7 +639,11 @@ For example, add `"screening_cache_bytes": 268435456` to the existing
 RAM through admission. Zero or omission disables reuse. An admitted geometry
 can then be copied to the active set without repeating fold preprocessing
 and distance construction. This trades host RAM and a host-to-device copy
-for a possible time saving. The cache drops its references after each screen.
+for a possible time saving. By default the cache drops its references after each screen.
+To keep the same bounded store across cycles of one search, also set
+`"screening_cache_across_cycles": true`. This requires a positive limit.
+Each hit reuses the distances and fold medians while recomputing slopes
+at the current incumbent. The store is released before any final rescore.
 
 A single entry holds one descriptor and metric across all ordered folds,
 including train/train panels, validation/train distances and bandwidth
@@ -655,7 +659,8 @@ With reuse or `reporting.search_profile`, each fresh G4 `g3_screen` in
 geometry, including builds for probes, restoration and admission. Rebuilds
 are the subset previously built in this search. `fold_builds` counts the
 individual fold pairs. `admission_hits` counts avoided builds including
-temporary probes and restores. The record also gives evictions, oversized
+temporary probes and restores. `screen_hits` counts geometries reused for
+slope calculations. The record also gives evictions, oversized
 entries, the byte limit, peak and ending retained bytes, host wall seconds,
 and distance payload bytes copied to stage (`d2h_bytes`) and score or
 promote (`h2d_bytes`) alternates. These counters exclude descriptor inputs,

@@ -28,9 +28,10 @@ class ScreeningDistances:
     Never use this store in a precision retry, final rescore or refit.
     """
 
-    def __init__(self, build, limit=0):
+    def __init__(self, build, limit=0, *, across_cycles=False):
         self.build = build
         self.limit = limit
+        self.across_cycles = across_cycles
         self.entries = OrderedDict()
         self.retained = 0
         self.seen = set()
@@ -40,11 +41,15 @@ class ScreeningDistances:
         self.started = perf_counter()
         self.stats = dict(limit_bytes=self.limit, peak_bytes=self.retained,
                           builds=0, rebuilds=0, fold_builds=0, admission_hits=0,
-                          evictions=0, oversized=0, d2h_bytes=0, h2d_bytes=0)
+                          screen_hits=0, evictions=0, oversized=0, d2h_bytes=0, h2d_bytes=0)
 
-    def finish_screen(self):
+    def clear(self):
         self.entries.clear()
         self.retained = 0
+
+    def finish_screen(self):
+        if not self.across_cycles:
+            self.clear()
         return dict(self.stats, retained_bytes=self.retained, seconds=perf_counter() - self.started)
 
     def _record_build(self, key, folds):
@@ -69,6 +74,10 @@ class ScreeningDistances:
 
     def stage(self, index, family, n_folds):
         key = index, metric_of(family)
+        if key in self.entries:
+            self.stats["screen_hits"] += 1
+            self.entries.move_to_end(key)
+            return self.entries[key]
         self._record_build(key, n_folds)
         matrices, medians = [], []
         for j in range(n_folds):

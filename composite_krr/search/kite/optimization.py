@@ -156,7 +156,10 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     search.progress('initial refinement')
     extras, gains = {}, []
     limit = getattr(budget, "screening_cache_bytes", 0)
-    staging = ScreeningDistances(build_alternate, limit) if limit or search.profile else None
+    staging = None
+    if limit or search.profile:
+        staging = ScreeningDistances(build_alternate, limit,
+                                     across_cycles=getattr(budget, "screening_cache_across_cycles", False))
 
     def screen(screened, cycle, *, diagnostic=False):
         mark(f"screen_{cycle}")
@@ -255,6 +258,8 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         search.event('g4_cycle_end', cycle=cycle, gain=gains[-1], best_mae=-search.best.best_score_)
         search.progress('cycle %d/%d | +%.3f%% | %d terms',
                         cycle, budget.cycles, 100*gains[-1], len(blocks))
+    if staging is not None:
+        staging.clear()
     if enabled("fp64_finish"):
         # The terminal stage needs only the live mixture and fold target metadata.
         from composite_krr.search.kite.screening import prune_mixture
