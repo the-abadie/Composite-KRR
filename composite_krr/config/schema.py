@@ -1,6 +1,7 @@
 """The versioned configuration model; defaults and JSON Schema live here."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated, Literal, get_args
 
 from pydantic import (
@@ -20,7 +21,7 @@ Seed = Annotated[StrictInt, Field(ge=0, le=2**32 - 1)]
 Fraction = Annotated[float, Field(gt=0, lt=1, allow_inf_nan=False)]
 UnitFraction = Annotated[float, Field(gt=0, le=1, allow_inf_nan=False)]
 Text = Annotated[str, Field(min_length=1)]
-TemplatePreset = Literal["kite-1.0", "kite-1.1", "staged-bayes"]
+TemplatePreset = Literal["kite-1.0", "kite-1.1", "kite-1.2", "staged-bayes"]
 Bounds = Annotated[list[PositiveFloat], Field(min_length=2, max_length=2)]
 PCAComponents = PositiveInt | Fraction | Literal["mle"] | None
 DistanceKernel = Literal["rbf", "laplacian", "matern32", "matern52", "rational_quadratic"]
@@ -237,7 +238,7 @@ class FamilySchedule(ConfigModel):
 
 class G4Budget(ConfigModel):
     screening_cache_bytes: NonnegativeInt = Field(default=0, exclude_if=lambda v: not v,
-        description="Host distance payload limit for reusing staged alternates at admission. Zero disables reuse.")
+        description="Retained host distance bytes per search. Zero disables admission and cross-cycle reuse.")
     screening_cache_across_cycles: bool = Field(default=False, exclude_if=lambda v: not v,
         description="Keep the byte-limited alternate distance store across expansion screens in this search.")
     prune_trial_weights: bool = Field(default=False,
@@ -270,11 +271,16 @@ class G4Budget(ConfigModel):
     cycles: Annotated[StrictInt, Field(ge=2)] = 4
     cycle_evaluations: Annotated[StrictInt, Field(ge=2)] = 200
 
-    @model_validator(mode="after")
-    def valid_screening_cache(self):
-        if self.screening_cache_across_cycles and not self.screening_cache_bytes:
-            raise ValueError("Cross-cycle reuse requires a positive screening_cache_bytes limit.")
-        return self
+    @model_validator(mode="before")
+    @classmethod
+    def resolve_screening_cache(cls, data):
+        # An explicit zero opts out even when the loaded preset enables both stages.
+        if isinstance(data, Mapping) and data.get("screening_cache_across_cycles") is True:
+            if "screening_cache_bytes" not in data:
+                raise ValueError("Cross-cycle reuse requires a positive screening_cache_bytes limit.")
+            if data["screening_cache_bytes"] == 0:
+                return {**data, "screening_cache_across_cycles": False}
+        return data
 
 
 class SearchConfig(ConfigModel):

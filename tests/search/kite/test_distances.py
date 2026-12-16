@@ -12,6 +12,7 @@ import numpy as np
 from composite_krr.config import KRRConfig, run
 from composite_krr.config.schema import G4Budget
 from composite_krr.search.kite.distances import ScreeningDistances
+from tests import ROOT
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -110,21 +111,32 @@ class DistanceTests(unittest.TestCase):
             for name, data in [("x", x), ("z", x**2), ("y", x[:, 0] + x[:, 2]**2/4)]:
                 np.save(root / f"{name}.npy", data)
             reference = None
-            for label, limit, keep in [("off", 0, False), ("admit", 200000, False),
-                                       ("across", 200000, True), ("stress", 21000, True)]:
+            preset = KRRConfig.load(ROOT / "presets/kite-1.2.json").with_overrides({
+                "descriptors": [dict(id=k, path=str(root/f"{k}.npy"), kernel=f)
+                                for k, f in [("x", "rbf"), ("z", "laplacian")]],
+                "target.path": str(root/"y.npy"),
+                "split": dict(mode="random", n_train=36, n_folds=3),
+                # Keep the original short replay's admissions, including near-zero trial terms.
+                "search.g4_budget.prune_trial_weights": False,
+                "search.g4_budget.starts": 2,
+                "search.g4_budget.initial_evaluations": 10,
+                "search.g4_budget.cycles": 3,
+                "search.g4_budget.cycle_evaluations": 20,
+                "execution": dict(backend="pytorch", n_jobs=1, torch=dict(device="cpu"),
+                                  distance_cache=dict(n_jobs=1, storage="device_packed")),
+                "reporting.screening_diagnostics": True,
+                "verbosity": 0,
+            })
+            cap = "search.g4_budget.screening_cache_bytes"
+            across = "search.g4_budget.screening_cache_across_cycles"
+            for label, options, limit, keep in [
+                ("off", {cap: 0}, 0, False),
+                ("admit", {across: False}, 256 * 2**20, False),
+                ("across", {}, 256 * 2**20, True),
+                ("stress", {cap: 21000}, 21000, True),
+            ]:
                 out = root / label / "g4h20" / "seed_1"
-                cfg = KRRConfig.from_mapping(dict(
-                    descriptors=[dict(id=k, path=str(root/f"{k}.npy"), kernel=f)
-                                 for k, f in [("x", "rbf"), ("z", "laplacian")]],
-                    target=dict(path=str(root/"y.npy"), normalization="standard"),
-                    split=dict(mode="random", n_train=36, n_folds=3),
-                    search=dict(paired_optimizer="g4h20", g4_budget=dict(starts=2, initial_evaluations=10,
-                        expansion_strategy="decoupled", screening_strategy="s2", screening_cache_bytes=limit,
-                        screening_cache_across_cycles=keep,
-                        cycles=3, cycle_evaluations=20, metric_strategy="m4a")),
-                    execution=dict(backend="pytorch", n_jobs=1, torch=dict(device="cpu"),
-                                   distance_cache=dict(n_jobs=1, storage="device_packed")),
-                    reporting=dict(search_profile=True, screening_diagnostics=True), output=dict(directory=str(out)), verbosity=0))
+                cfg = preset.with_overrides({"output.directory": str(out), **options})
                 if not limit:
                     with self.assertRaisesRegex(ValueError, "positive screening_cache_bytes"):
                         cfg.with_overrides({"search.g4_budget.screening_cache_across_cycles": True})
@@ -140,7 +152,7 @@ class DistanceTests(unittest.TestCase):
                 self.assertEqual(trace, reference)
                 self.assertGreater(len(screens), 1)
                 stats = [r["distances"] for r in screens]
-                self.assertTrue(all(s["peak_bytes"] <= limit for s in stats))
+                self.assertTrue(all(s["peak_bytes"] <= limit == s["limit_bytes"] for s in stats))
                 costs = [r for r in events if r["event"] == "g4_screen_cost"]
                 for snapshot, cost in zip(stats, costs, strict=True):
                     self.assertEqual(cost["fold_builds"], snapshot["fold_builds"])
