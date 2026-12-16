@@ -108,16 +108,17 @@ class DistanceTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             x = np.random.default_rng(2).normal(size=(45, 3))
-            for name, data in [("x", x), ("z", x**2), ("y", x[:, 0] + x[:, 2]**2/4)]:
+            # A nonlinear target exercises alternate metrics on the first screen.
+            y = np.sin(2 * x[:, 0]) + np.cos(2 * x[:, 2])
+            for name, data in [("x", x), ("z", x**2), ("y", y)]:
                 np.save(root / f"{name}.npy", data)
             reference = None
+            admissions = []
             preset = KRRConfig.load(ROOT / "presets/kite-1.2.json").with_overrides({
                 "descriptors": [dict(id=k, path=str(root/f"{k}.npy"), kernel=f)
                                 for k, f in [("x", "rbf"), ("z", "laplacian")]],
                 "target.path": str(root/"y.npy"),
                 "split": dict(mode="random", n_train=36, n_folds=3),
-                # Keep the original short replay's admissions, including near-zero trial terms.
-                "search.g4_budget.prune_trial_weights": False,
                 "search.g4_budget.starts": 2,
                 "search.g4_budget.initial_evaluations": 10,
                 "search.g4_budget.cycles": 3,
@@ -154,6 +155,9 @@ class DistanceTests(unittest.TestCase):
                 stats = [r["distances"] for r in screens]
                 self.assertTrue(all(s["peak_bytes"] <= limit == s["limit_bytes"] for s in stats))
                 costs = [r for r in events if r["event"] == "g4_screen_cost"]
+                if label == "off":
+                    admissions = [sum(b["purpose"] == "admit" for b in cost["builds"]) for cost in costs]
+                    self.assertGreater(sum(admissions), 0)
                 for snapshot, cost in zip(stats, costs, strict=True):
                     self.assertEqual(cost["fold_builds"], snapshot["fold_builds"])
                     self.assertEqual(cost["cache_hits"].get("staged", 0), snapshot["screen_hits"])
@@ -163,7 +167,8 @@ class DistanceTests(unittest.TestCase):
                 if label == "stress":
                     self.assertTrue(any(s["evictions"] and s["rebuilds"] for s in stats))
                 else:
-                    self.assertEqual(any(s["admission_hits"] for s in stats), bool(limit))
+                    self.assertEqual([s["admission_hits"] for s in stats],
+                                     admissions if limit else [0] * len(stats))
                     self.assertEqual(any(s["screen_hits"] for s in stats), keep)
                     if keep:
                         self.assertFalse(any(s["rebuilds"] for s in stats))
