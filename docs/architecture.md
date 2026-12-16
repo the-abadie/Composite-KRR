@@ -1,19 +1,22 @@
-# Composite-KRR engine map
+# KITE engine map
 
 [Quick start](../README.md) · [Scientific reference](reference.md) · [Search evidence](search-evidence.md)
 
 The [engine package](../composite_krr/) owns a single configured fit. Study
 matrices, scheduler settings, source bundles and collection belong in
-[experiments](../../experiments/README.md). KITE is one search family within
-the engine. It shares estimators, fold caches and reporting with other strategies.
+[experiments](../../experiments/README.md). The KITE optimizer and Staged
+Bayes share estimators, fold caches and reporting. The Python package name
+`composite_krr` keeps existing imports and serialized identities stable.
 
 ## Follow one run
 
-1. [main.py](../main.py) loads a configuration. [krr_cli.py](../krr_cli.py)
-   also generates, validates, resolves and migrates it. Use
+1. [kite.py](../kite.py) selects the current template and shares its parser
+   with [krr_cli.py](../krr_cli.py). [main.py](../main.py) runs frozen configs.
+   Use
    `from composite_krr.config import KRRConfig, run` for a Python caller.
    [Resolution](../composite_krr/config/resolution.py) owns paths and overrides.
-2. The [runner](../composite_krr/runner.py) loads descriptors and targets,
+2. The [runner](../composite_krr/runner.py) captures the
+   [source identity](../composite_krr/provenance.py), loads descriptors and targets,
    [prepares splits](../composite_krr/data/splits.py), warms up the backend
    and builds the [estimator](../composite_krr/estimators/factory.py).
    For a fixed-parameter fit, import `CompositeKRREstimator` or
@@ -43,7 +46,7 @@ the engine. It shares estimators, fold caches and reporting with other strategie
 ## Imports and tests
 
 Run Staged Bayes and KITE through [main.py](../main.py) with a versioned
-configuration. Both commands at the repository root use the same package
+configuration. All commands at the repository root use the same package
 as Python callers. The [descriptor reader](../composite_krr/data/storage.py)
 also loads directly from a file for bank verification. Its exact bytes are
 pinned in study configurations.

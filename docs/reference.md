@@ -1,12 +1,12 @@
-# KRR reference
+# KITE reference
 
 [Quick start](../README.md) · [JSON and CLI](#json-configuration-and-cli) · [KITE](#kite-11-release) · [Kernel alignment](#kernel-alignment-analysis) · [Search](#search-controls-and-evidence) · [G4 and H20](#g4-convergence-searches) · [Multiple targets](#multi-target-learning) · [Sweeps](#sweeps-and-hpc-jobs)
 
-Run the examples from `Composite-KRR/` unless stated otherwise.
+Run the examples from `KITE/` unless stated otherwise.
 
 Fit exact or Nyström kernel ridge regression to one or more targets using
 descriptor-specific kernels and optional kernel products. Start a configured run
-with `main.py --config <path>`. The [configuration guide](#json-configuration-and-cli)
+with `kite.py run <path>`. The [configuration guide](#json-configuration-and-cli)
 describes splits, preprocessing, search and output.
 
 ## Where to edit the code
@@ -25,7 +25,7 @@ model serialized with earlier import paths, use its recorded engine revision.
 clipping to KITE 1.0. Follow the [release instructions](#kite-11-release)
 to generate a run and identify its preprocessing and memory settings.
 
-The default structured search uses random stages 200/200/50 and four 50-trial
+When a structured config omits search settings, Staged Bayes uses random stages 200/200/50 and four 50-trial
 recentered Bayesian rounds (650 evaluations total), with 0.6-decade local
 alpha/gamma radius, weight-logit radius 3, multivariate TPE and eligible same-run
 observation reuse. Each fit starts from scratch. Explicit configs override these
@@ -1133,6 +1133,42 @@ materializing the exact `N x N` training kernel.
 
 ## JSON configuration and CLI
 
+### Software and preset identity
+
+Use `.venv/bin/python kite.py --version` for the software version.
+`kite.py template` currently starts from `kite-1.1`. Choose a starting
+point explicitly when comparing variants.
+
+```bash
+.venv/bin/python kite.py template --preset kite-1.1 --output candidate.json
+.venv/bin/python kite.py template --preset staged-bayes --output control.json
+.venv/bin/python kite.py validate candidate.json --no-check-paths
+```
+
+These templates have different example data, devices and budgets. Match
+those settings, enable training/CV alignment including the target in both,
+and choose distinct output directories before comparing them.
+
+- New templates declare an optional `template_preset`. Edits and overrides
+  retain the label. It documents the starting point and never changes search
+  behavior. The complete resolved configuration defines the fit.
+- The label participates in the config digest. Paired timing comparisons
+  exclude it alongside the run name and output directory. Older configs
+  omit the field and keep their original serialization. For an older engine
+  use the original configuration or generate one with its `krr_cli.py`.
+- `runtime.kite` in `run_metrics.json` contains `version`, `template_preset`,
+  `source`, `commit` and `dirty`. Local fits record the engine Git revision and
+  status before creating output. Frozen fits use the plan's engine commit
+  when the executor binds it to the extracted source root. The plan manifest
+  provides the file hashes. Unavailable fields are null. A dirty checkout
+  needs its local changes retained to reproduce a fit.
+- `schema_version` describes the config format. The software version, preset
+  and internal optimizer ID such as `g4h20` can evolve independently.
+  See the [release guide](../CONTRIBUTING.md#releases).
+
+The following release examples use the original compatibility CLI so they
+also work at their historical tags.
+
 ### KITE 1.1 release
 
 Use Git tag `kite-1.1` and the [versioned JSON template](../presets/kite-1.1.json).
@@ -1171,7 +1207,7 @@ target transform, readout and split. For predefined splits the validation
 file supplies the folds. The optimizer inherits the run seed. Give each run
 a unique output ending in `g4h20/seed_<seed>`. Match the GPU and worker
 settings to the allocation. Run `validate` without `--no-check-paths` once
-the inputs are present. The unqualified template retains Staged Bayes.
+the inputs are present. `krr_cli.py template` retains Staged Bayes.
 
 The reference search uses exact KRR, original-unit CV MAE, 96 scrambled
 Sobol candidates, three starts with up to 160 evaluations each and up to
@@ -1229,18 +1265,20 @@ A small complete configuration is:
 Defaults, strict types, validation, and generated JSON Schema have one source:
 `composite_krr/config/schema.py`. Unknown fields at every level, non-finite numbers, duplicate
 JSON keys, invalid bounds, and inconsistent product/split settings are rejected.
-Error locations identify the offending field. `krr_cli.py` provides agent tools:
+Error locations identify the offending field. For a Staged Bayes configuration
+with explicit overrides, use the following commands.
 
 ```bash
-.venv/bin/python krr_cli.py template --output run.json
-.venv/bin/python krr_cli.py schema --output config.schema.json
-.venv/bin/python krr_cli.py validate run.json
-.venv/bin/python krr_cli.py validate run.json --no-check-paths
-.venv/bin/python krr_cli.py resolve run.json --set seed=123 \
-  --set split.n_train=2000 --set 'output.directory="../outputs/seed123"' \
+.venv/bin/python kite.py template --preset staged-bayes --output run.json
+.venv/bin/python kite.py schema --output config.schema.json
+.venv/bin/python kite.py validate run.json --no-check-paths
+.venv/bin/python kite.py resolve run.json --set seed=123 --no-check-paths \
+  --set split.n_train=80 --set 'output.directory="../outputs/seed123"' \
   --output configs/seed123.json
-.venv/bin/python main.py --config configs/seed123.json
 ```
+
+Once the arrays are available, run `kite.py validate configs/seed123.json`
+and `kite.py run configs/seed123.json` with the project interpreter.
 
 `resolve` expands defaults and writes a new immutable JSON file; rerunning with
 identical content is allowed, replacing different content is refused. Override
@@ -1256,6 +1294,10 @@ running frozen engine source. An explicit `resolved(workspace=...)` argument
 takes precedence. Relative paths still resolve from the configuration file.
 Configuration strings do not expand arbitrary environment variables, and
 scientific settings are not inherited from the environment.
+
+Use `@krr` for the engine in studies. The portable engine directory remains
+`@workspace/Composite-KRR` for existing cluster layouts and manifests.
+See [workspace setup](../../experiments/docs/workspace-layout.md#kite-checkout).
 
 For random splits, specify exactly one of `split.n_train` (training plus CV samples) and
 `split.train_fraction`. `split.n_samples` defaults to all available samples.

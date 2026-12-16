@@ -1,0 +1,39 @@
+name: KITE checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CUDA_VISIBLE_DEVICES: ""
+      MPLBACKEND: Agg
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.15"
+      - name: Install locked project and CPU Torch
+        run: |
+          uv sync --locked --python 3.14
+          uv pip install --index https://download.pytorch.org/whl/cpu 'torch==2.14.1+cpu'
+          uv pip check
+      - name: Check maintained sources
+        run: |
+          .venv/bin/ruff check --no-fix --select E9,F,PLE,T10 composite_krr kite.py krr_cli.py main.py
+          .venv/bin/ty check --python .venv --error-on-warning
+      - name: Check templates, compatibility and CPU fits
+        run: |
+          .venv/bin/python kite.py --version
+          .venv/bin/python -m unittest discover
