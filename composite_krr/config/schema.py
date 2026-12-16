@@ -236,6 +236,8 @@ class FamilySchedule(ConfigModel):
 
 
 class G4Budget(ConfigModel):
+    screening_cache_bytes: NonnegativeInt = Field(default=0, exclude_if=lambda v: not v,
+        description="Host distance payload limit for reusing staged alternates at admission. Zero disables reuse.")
     prune_trial_weights: bool = Field(default=False,
         description="Zero weights below 1e-12 and renormalize each local CV trial, retaining weight gradients.")
     low_gain_stopping: bool = Field(default=True,

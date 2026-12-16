@@ -632,6 +632,37 @@ forward terms and bandwidth derivatives once per matrix (training and
 validation per fold). They exclude inactive-family probes and do not
 measure wall-time savings.
 
+#### Reusing staged G4 distances
+
+For example, add `"screening_cache_bytes": 268435456` to the existing
+`search.g4_budget` to retain up to 256 MiB of alternate distances in host
+RAM through admission. Zero or omission disables reuse. An admitted geometry
+can then be copied to the active set without repeating fold preprocessing
+and distance construction. This trades host RAM and a host-to-device copy
+for a possible time saving. The cache drops its references after each screen.
+
+A single entry holds one descriptor and metric across all ordered folds,
+including train/train panels, validation/train distances and bandwidth
+medians. Sibling radial profiles share those distances. Production builds,
+preprocessing and precision are fixed for one search. Full-precision retries
+and the final refit bypass the store. The limit covers retained tensor
+payloads. It excludes the active set, the current streamed alternate, Python
+metadata, allocator overhead and solver workspaces. Entries larger than the
+limit bypass storage. Otherwise the least recently used entries go first.
+
+With reuse or `reporting.search_profile`, each fresh G4 `g3_screen` in
+`search_history.jsonl` includes `distances`. A build is a complete alternate
+geometry, including builds for probes, restoration and admission. Rebuilds
+are the subset previously built in this search. `fold_builds` counts the
+individual fold pairs. `admission_hits` counts avoided builds including
+temporary probes and restores. The record also gives evictions, oversized
+entries, the byte limit, peak and ending retained bytes, host wall seconds,
+and distance payload bytes copied to stage (`d2h_bytes`) and score or
+promote (`h2d_bytes`) alternates. These counters exclude descriptor inputs,
+active-set migrations and solver traffic. See the memory profile for base
+and validation migrations. Use synchronized search and full-run timings
+for comparisons.
+
 #### Optional H20 distance strategies
 
 Set `search.paired_optimizer` to `"g4h20"` and add one strategy to the

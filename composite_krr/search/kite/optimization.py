@@ -16,6 +16,7 @@ from composite_krr.search.kite.convergence import (
     low_gain,
     residual,
 )
+from composite_krr.search.kite.distances import ScreeningDistances
 from composite_krr.search.kite.multistart import _starts
 from composite_krr.search.kite.refinement import Limit, Local
 from composite_krr.search.kite.screening import expand
@@ -154,16 +155,20 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
 
     search.progress('initial refinement')
     extras, gains = {}, []
+    limit = getattr(budget, "screening_cache_bytes", 0)
+    staging = ScreeningDistances(build_alternate, limit) if limit or search.profile else None
 
     def screen(screened, cycle, *, diagnostic=False):
         mark(f"screen_{cycle}")
         diag = {}
         profile = getattr(clock, 'profile', None)
+        if staging is not None:
+            staging.start_screen()
         with profile.phase('screen_inclusive') if profile else nullcontext():
             mix, blocks, x = expand(cache, extras, screened, prefix, legal,
                                     build_alternate, lambda: False, journal, cycle, search.smoothing,
                                     diagnostics=diag, profile=profile, strategy=strategy, source_blocks=source_blocks,
-                                    centers=gamma_centers,
+                                    centers=gamma_centers, staging=staging,
                                     score_incumbent=search.score if enabled("fp64_retry") else None,
                                     screening=getattr(budget, "screening_strategy", None),
                                     restore=getattr(budget, "refinement_strategy", None) == "r3",
