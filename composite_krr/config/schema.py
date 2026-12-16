@@ -414,6 +414,15 @@ class RunConfig(ConfigModel):
     reporting: ReportingConfig = Field(default_factory=ReportingConfig)
     output: OutputConfig
 
+    def canonical_search(self):
+        """Use the same search settings in resolved JSON, journals and metrics."""
+        search = self.search.model_dump(mode="json")
+        if self.model.mtl_mode == "shared_kernel":
+            grid = SearchConfig.model_fields["task_couplings"].get_default(call_default_factory=True)
+            if search["task_couplings"] == grid:
+                search.pop("task_couplings")
+        return search
+
     @field_validator("execution")
     @classmethod
     def default_g4_memory(cls, execution, info):

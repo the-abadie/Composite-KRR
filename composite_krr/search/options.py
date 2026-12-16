@@ -72,6 +72,6 @@ def fit_search(spec, estimator, X_train_val, y_train_val, cv, scoring, stage_clo
         search_context={"descriptor_ids": names, "kernel_types": kernel_types,
                         "kernel_products": spec.kernel_products, "split_seed": spec.seed, "optimizer_seed": spec.search.seed if spec.search.seed is not None else spec.seed,
                         "target_space": spec.search.target_space,
-                        "search_config": spec.search.model_dump(mode="json")},
+                        "search_config": spec.canonical_search()},
         **search_options(spec, bayesian_trials=spec.search.bayesian.trials),
     )

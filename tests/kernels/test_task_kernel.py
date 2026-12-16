@@ -158,6 +158,7 @@ class TaskKernelTests(unittest.TestCase):
             out = root / "out"
             spec = KRRConfig.load(out / "resolved_config.json").spec
             metrics = json.loads((out / "run_metrics.json").read_text())
+            self.assertEqual(metrics["search_config"]["task_couplings"], [1., 0., .5])
             params = metrics["best_params"]
             strength = params["regressor__task_coupling"]
             self.assertGreater(strength, 0.)

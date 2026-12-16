@@ -142,7 +142,7 @@ def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
         report["training_unattributed_seconds"] = training_seconds - sum(stage_timings.values())
     if phase_profile is not None:
         report["phase_profile"] = phase_profile
-    report["search_config"] = spec.search.model_dump(mode="json")
+    report["search_config"] = spec.canonical_search()
     readout = getattr(getattr(search_result, "best_estimator_", None), "readout_", None)
     if readout is not None:
         report["target_readout"] = readout.record()

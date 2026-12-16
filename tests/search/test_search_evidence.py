@@ -250,6 +250,10 @@ class SearchEvidenceTests(unittest.TestCase):
                 results.append(output)
                 metrics = json.loads((output / 'run_metrics.json').read_text())
                 self.assertEqual(metrics['search_config']['seed'], seed)
+                resolved = json.loads((output / 'resolved_config.json').read_text())
+                summary = json.loads((output / 'search_summary.json').read_text())
+                self.assertEqual(metrics['search_config'], resolved['search'])
+                self.assertEqual(summary['context']['search_config'], resolved['search'])
                 for name in ('search_history.jsonl', 'search_summary.json'):
                     self.assertEqual(metrics['artifacts'][name]['sha256'], hashlib.sha256((output / name).read_bytes()).hexdigest())
             for name in ('fold_val_idx.npy', 'test_idx.npy'):
