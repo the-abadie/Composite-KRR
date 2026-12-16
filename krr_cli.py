@@ -4,20 +4,26 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import get_args
+
+from composite_krr import __version__
 from composite_krr.config import KRRConfig, json_schema, run, template
 from composite_krr.config.resolution import parse_assignment
+from composite_krr.config.schema import TemplatePreset
 from composite_krr.execution import write_immutable
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, *, default_preset=None):
+    parser = argparse.ArgumentParser(description="Configure and run KITE composite kernel ridge regression.")
+    parser.add_argument("--version", action="version", version=f"KITE {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("schema", "template"):
         command = commands.add_parser(name)
         command.add_argument("--output", type=Path)
         if name == "template":
-            command.add_argument("--preset", choices=["kite-1.0", "kite-1.1"],
-                                 help="Start from a versioned KITE standard configuration.")
+            command.add_argument("--preset", choices=get_args(TemplatePreset),
+                                 default=default_preset or "staged-bayes",
+                                 help="Starting configuration (default: %(default)s).")
     for name in ("validate", "run", "resolve", "migrate"):
         command = commands.add_parser(name)
         command.add_argument("config", type=Path)
@@ -32,11 +38,14 @@ def main(argv=None):
         if args.command in {"schema", "template"}:
             if args.command == "schema":
                 value = json_schema()
-            elif args.preset:
+            elif args.preset != "staged-bayes":
                 path = Path(__file__).resolve().parent / "presets" / f"{args.preset}.json"
                 value = KRRConfig.load(path).spec.model_dump(mode="json")
             else:
                 value = template()
+            # Old CLI output is part of the historical configuration identity.
+            if args.command == "template" and default_preset is not None:
+                value["template_preset"] = args.preset
             text = json.dumps(value, indent=2, allow_nan=False) + "\n"
             if args.output:
                 write_immutable(args.output, text)

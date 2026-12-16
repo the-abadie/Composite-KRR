@@ -124,6 +124,8 @@ class G1Tests(unittest.TestCase):
                                      s["best_params"]["kernel_types"])
             for record in records[1:]:
                 self.assertEqual(records[0]["seconds"], record["budget_seconds"])
+            labelled = config.with_overrides({"template_preset": "staged-bayes"})
+            self.assertEqual(SearchClock(labelled.spec).budget, records[0]["seconds"])
             with self.assertRaises(ValueError):
                 SearchClock(config.with_overrides({"seed": 2}).spec)
             with self.assertRaises(ValueError):

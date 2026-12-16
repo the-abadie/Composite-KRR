@@ -91,7 +91,9 @@ class KRRConfig:
             if "TRAIN_VAL_SPLIT" in overrides and "N_TRAIN" not in overrides:
                 values.pop("N_TRAIN", None)
             values.update(overrides)
-            return self.from_mapping(values, source_path=self.source_path)
+            document = from_flat(values)
+            document["template_preset"] = self.spec.template_preset
+            return self.from_mapping(document, source_path=self.source_path)
         document = self.spec.model_dump(mode="json")
         if "split.n_train" in overrides and "split.train_fraction" not in overrides:
             document["split"].pop("train_fraction", None)
@@ -111,7 +113,10 @@ class KRRConfig:
         base = self.source_path.parent if self.source_path else Path.cwd()
         workspace = workspace or os.environ.get("KRR_WORKSPACE_ROOT")
         workspace = Path(workspace).resolve() if workspace else Path(__file__).resolve().parents[3]
-        roots = {"@workspace": workspace, "@krr": workspace / "Composite-KRR",
+        engine = workspace / "Composite-KRR"
+        if not engine.exists() and (workspace / "KITE").is_dir():
+            engine = workspace / "KITE"
+        roots = {"@workspace/Composite-KRR": engine, "@workspace": workspace, "@krr": engine,
                  "@experiments": workspace / "experiments", "@reports": workspace / "reports"}
         # Historical configurations and existing clusters use the shorter name.
         bank = workspace / "local_descriptors"
@@ -151,6 +156,9 @@ class KRRConfig:
                 relative = Path(value).relative_to(root)
             except ValueError:
                 return value
+            # The repository name is a stable key in study bundles and input manifests.
+            if relative.parts and relative.parts[0] == "KITE":
+                relative = Path("Composite-KRR", *relative.parts[1:])
             # Retain the manifest key supplied by a portable study, regardless
             # of the physical bank name on the planning host.
             if relative.parts and relative.parts[0] in ("desc", "local_descriptors"):

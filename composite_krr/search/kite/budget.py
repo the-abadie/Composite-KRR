@@ -17,7 +17,7 @@ class SearchClock:
 
     def __init__(self, spec):
         self.arm = spec.search.paired_optimizer
-        protocol = spec.model_dump(mode="json", exclude={"output", "run_name"})
+        protocol = spec.model_dump(mode="json", exclude={"output", "run_name", "template_preset"})
         protocol["search"].pop("paired_optimizer")
         self.identity = dict(protocol_sha256=sha256(json.dumps(protocol, sort_keys=True).encode()).hexdigest(),
                              job=os.getenv("SLURM_JOB_ID"), host=socket.gethostname(),

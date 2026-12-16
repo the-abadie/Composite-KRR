@@ -15,6 +15,7 @@ from composite_krr.data.targets import Target
 from composite_krr.estimators.factory import (
     make_run_estimator,
 )
+from composite_krr.provenance import engine_identity
 from composite_krr.reporting import metrics, plots
 from composite_krr.reporting.contributions import (
     report_contributions,
@@ -53,7 +54,7 @@ def _load_inputs(spec, names, normalizations):
     return descriptors, target_data, target.column_names
 
 
-def _execute(spec):
+def _execute(spec, *, identity):
     timer = RunTimer()
     stage_clock = timer.tick
     time_0 = timer.start
@@ -166,6 +167,7 @@ def _execute(spec):
     save_run_metrics(
         spec, search_result, cv, idx_train_val, idx_test, y_train_val,
         test_summary, elapsed_seconds=time_f - time_0,
+        identity=identity,
         training_seconds=time_end_training - time_start_training,
         target_names=target_names,
         warmup=warmup,
@@ -185,6 +187,7 @@ def run(configuration):
     resolved = configuration.resolved()
     if resolved.spec.seed is None:
         resolved = resolved.with_overrides({"seed": randbits(32)})
+    identity = engine_identity(resolved.spec.template_preset)
     output = Path(resolved.spec.output.directory)
     output.mkdir(parents=True, exist_ok=True)
     lock = output / ".run.lock"
@@ -206,7 +209,7 @@ def run(configuration):
             with using(resolved.spec.execution.distance_cache.memory_options or (),
                        resolved.spec.reporting.memory_profile, resolved.spec.execution.torch.device,
                        resident_cache_gib=resolved.spec.execution.distance_cache.resident_cache_gib):
-                _execute(resolved.spec)
+                _execute(resolved.spec, identity=identity)
         except Exception:
             logging.getLogger("CKRR").exception("Run failed.")
             raise

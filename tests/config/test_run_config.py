@@ -131,6 +131,20 @@ class KRRConfigTests(unittest.TestCase):
                 explicit = KRRConfig.from_mapping(data).resolved(workspace=workspace / "explicit")
                 self.assertEqual(explicit.spec.output.directory, str(workspace / "explicit/reports/output"))
 
+    def test_renamed_checkout_preserves_portable_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "KITE").mkdir()
+            alias = root / "Composite-KRR"
+            data = self.sample()
+            data["target"]["path"] = "@krr/sample/target.npy"
+            cfg = KRRConfig.from_mapping(data)
+            portable = cfg.portable(root)
+            self.assertEqual(portable.spec.target.path, "@workspace/Composite-KRR/sample/target.npy")
+            self.assertEqual(portable.resolved(workspace=root).spec.target.path, str(root / "KITE/sample/target.npy"))
+            alias.symlink_to("KITE", target_is_directory=True)
+            self.assertEqual(cfg.portable(root).sha256(), portable.sha256())
+
     def test_kernel_alignment_schema_template_overrides_and_legacy_safety(self):
         base = KRRConfig.from_mapping(self.sample())
         self.assertFalse(base.spec.reporting.kernel_alignment.enabled)
@@ -271,6 +285,7 @@ class KRRConfigTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
     def test_main_config_runs_and_records_exact_counts(self):
+        from composite_krr import __version__
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             rng = np.random.default_rng(10)
@@ -278,12 +293,15 @@ class KRRConfigTests(unittest.TestCase):
             np.save(root / 'b.npy', rng.normal(size=(20, 2)))
             np.save(root / 'target.npy', rng.normal(size=20))
             config = root / 'run.json'
-            config.write_text(json.dumps(self.sample()))
+            config.write_text(json.dumps({**self.sample(), "template_preset": "staged-bayes"}))
             completed = subprocess.run([sys.executable, str(ROOT / 'main.py'), '--config', str(config)],
                 cwd='/tmp', capture_output=True, text=True,
                 env={**os.environ, 'MPLBACKEND': 'Agg', 'OPENBLAS_NUM_THREADS': '1'})
             self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
             output = root / 'output'
+            identity = json.loads((output / "run_metrics.json").read_text())["runtime"]["kite"]
+            self.assertEqual(identity["version"], __version__)
+            self.assertEqual(identity["template_preset"], "staged-bayes")
             self.assertEqual(len(np.load(output / 'fold_val_idx.npy')), 12)
             self.assertEqual(len(np.load(output / 'test_idx.npy')), 8)
             saved = KRRConfig.load(output / 'resolved_config.json')

@@ -20,6 +20,7 @@ Seed = Annotated[StrictInt, Field(ge=0, le=2**32 - 1)]
 Fraction = Annotated[float, Field(gt=0, lt=1, allow_inf_nan=False)]
 UnitFraction = Annotated[float, Field(gt=0, le=1, allow_inf_nan=False)]
 Text = Annotated[str, Field(min_length=1)]
+TemplatePreset = Literal["kite-1.0", "kite-1.1", "staged-bayes"]
 Bounds = Annotated[list[PositiveFloat], Field(min_length=2, max_length=2)]
 PCAComponents = PositiveInt | Fraction | Literal["mle"] | None
 DistanceKernel = Literal["rbf", "laplacian", "matern32", "matern52", "rational_quadratic"]
@@ -398,6 +399,8 @@ class OutputConfig(ConfigModel):
 
 class RunConfig(ConfigModel):
     schema_version: Literal[1] = 1
+    template_preset: TemplatePreset | None = Field(default=None, exclude_if=lambda v: v is None,
+        description="Declared starting template. The resolved settings determine the actual search.")
     seed: Annotated[StrictInt, Field(ge=0, le=2**32 - 1)] | None = 1
     run_name: Text = "krr-run"
     verbosity: Annotated[StrictInt, Field(ge=0, le=2)] = 1

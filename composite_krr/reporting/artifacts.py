@@ -79,7 +79,8 @@ def fitted_target_record(transformer):
 
 def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
                      test_summary, *, elapsed_seconds, training_seconds, target_names=None,
-                     warmup=None, stage_timings=None, kernel_alignment=None, phase_profile=None):
+                     warmup=None, stage_timings=None, kernel_alignment=None, phase_profile=None,
+                     identity=None):
     from composite_krr.config.resolution import write_immutable
     from composite_krr.reporting.metrics import best_validation_fold_errors
 
@@ -95,6 +96,8 @@ def save_run_metrics(spec, search_result, cv, idx_train, idx_test, y_train,
                "max_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                "slurm": {k: v for k, v in os.environ.items() if k.startswith("SLURM_")},
                "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"), "versions": {}}
+    if identity is not None:
+        runtime["kite"] = identity
     for package in ("numpy", "scipy", "scikit-learn", "optuna", "torch", "pydantic"):
         try:
             runtime["versions"][package] = importlib.metadata.version(package)

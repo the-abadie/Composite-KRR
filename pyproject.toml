@@ -1,7 +1,7 @@
 [project]
-name = "krr"
-version = "0.1.0"
-description = "Add your description here"
+name = "kite"
+version = "1.2.0.dev0"
+description = "Kernel Improvement through Tuning and Expansion for composite kernel ridge regression"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
@@ -23,4 +23,4 @@ dev = ["ruff==0.17.6", "ty==1.0.0"]
 baseline = "ty-baseline.json"
 
 [tool.ty.src]
-include = ["composite_krr", "krr_cli.py", "main.py"]
+include = ["composite_krr", "kite.py", "krr_cli.py", "main.py"]
