@@ -1,11 +1,8 @@
 """Local SLSQP, L-BFGS-B and Adam updates for a single branch."""
-from contextlib import nullcontext
-
 import numpy as np
 from scipy.optimize import minimize
 
-from composite_krr.backends.torch_runtime import require_torch
-from composite_krr.kernels.metrics import at_point, powers
+from composite_krr.kernels.metrics import powers
 from composite_krr.search.kite.convergence import (
     PG_TOL,
     diagonal_simplex,
@@ -13,36 +10,8 @@ from composite_krr.search.kite.convergence import (
     project,
     residual,
 )
-from composite_krr.search.kite.gradients import _contract
+from composite_krr.search.kite.objective import deferred_gradient
 from composite_krr.search.kite.screening import PRUNE_WEIGHT
-
-
-def deferred_gradient(cache, x, vectors, *, profile=None):
-    """Contract cached adjoints only when a line search actually requests the Jacobian."""
-    torch = require_torch()
-    with torch.no_grad():
-        n = cache.n_components
-        cache = at_point(cache, x)
-        params = vectors[0][0].new_tensor(x)
-        alpha, gamma, weights = params[0].exp(), params[1:n+1].exp(), params[-n:]
-        zero = np.asarray(x[-n:]) == 0
-        if profile:
-            skipped = int(zero.sum())
-            profile.terms['bandwidth'] += 2 * len(vectors) * (n - skipped)
-            profile.terms['bandwidth_skipped'] += 2 * len(vectors) * skipped
-        rows = []
-        for fold, (c, g, v) in zip(cache.folds, vectors, strict=True):
-            args = (gamma, weights, cache.kernel_types)
-            with profile.phase('gradient') if profile else nullcontext():
-                d = _contract(fold.validation_train_distances, g, c, *args, zero=zero)
-                d -= _contract(fold.train_distances, v, c, *args, zero=zero)
-            rows.append(torch.cat(((-alpha * v.dot(c)).reshape(1), d)))
-        grad = torch.stack(rows).mean(dim=0).cpu().numpy()
-        if profile:
-            profile.collect()
-    if not np.isfinite(grad).all():
-        raise FloatingPointError("Nonfinite G4 gradient")
-    return grad
 
 
 class Limit(Exception):
@@ -50,7 +19,7 @@ class Limit(Exception):
 
 
 class TrialVectors(list):
-    """A retry contracts the exact gradient before releasing its temporary distances."""
+    """Carry an early contraction from an extreme trial or full-precision retry."""
     exact_gradient = None
 
 

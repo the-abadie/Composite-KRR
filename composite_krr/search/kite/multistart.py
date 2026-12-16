@@ -9,7 +9,8 @@ from scipy.stats import qmc
 from composite_krr.kernels.bandwidth import _gamma_centers_from_distance_cache
 from composite_krr.kernels.families import restore_block, search_block
 from composite_krr.reporting.history import attach_random_search_history
-from composite_krr.search.kite.objective import _fold_scale, evaluate
+from composite_krr.search.evidence import split_statistics
+from composite_krr.search.kite.objective import InvalidCandidate, _fold_scale, evaluate
 
 
 def _starts(points, scores, span):
@@ -48,23 +49,32 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     scales = np.array([_fold_scale(fold) for fold in cache.folds])
     epsilons = 1e-4 * scales
 
+    evaluations = 0
+
     def trial(x, branch, rung, *, alternate=None, block=None):
+        nonlocal evaluations
+        evaluations += 1
         current = cache if alternate is None else alternate
-        errors, loss, grad = evaluate(current, x, gradient=rung > 0, epsilons=epsilons)
         params = dict(alpha=float(np.exp(x[0])), gammas=np.exp(x[1:n+1]).tolist(),
                       kernel_weights=x[n+1:].tolist())
         if name != "G1":
             params["kernel_types"] = list(current.kernel_types)
         if mixture:
             params["kernel_blocks"] = [source_blocks[i] for i in blocks]
-        score = -float(errors.mean())
+        try:
+            errors, loss, grad = evaluate(current, x, gradient=rung > 0, epsilons=epsilons)
+        except InvalidCandidate as exc:
+            journal.append(dict(event="g1_rejected", arm=clock.arm, branch=int(branch), rung=rung,
+                                params=params, fold=exc.fold, reason=str(exc), objective_evaluations=evaluations))
+            return np.inf, np.inf, None
+        score, std = split_statistics(-errors)
         stage.trial(params, -errors, branch=int(branch), rung=rung, smooth_loss=loss,
                     **({"family_block": block} if block is not None else {}),
                     elapsed_seconds=perf_counter()-clock.started)
         full = {prefix+k: v for k, v in params.items()}
         history["params"].append(full)
         history["mean_test_score"].append(score)
-        history["std_test_score"].append(float(errors.std()))
+        history["std_test_score"].append(std)
         if score > best.best_score_:
             best.best_score_, best.best_params_, best.best_split_scores_ = score, full, -errors
         return -score, loss, grad
@@ -74,13 +84,17 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
         if scores and perf_counter() >= screen_end:
             break
         scores.append(trial(x, i, 0)[0])
+    valid = np.flatnonzero(np.isfinite(scores))
+    if not len(valid):
+        raise FloatingPointError("No valid KITE Sobol candidates. See rejection reasons in the search journal.")
     # Freeze the smoothing scale before refinement so line searches optimize
     # one fixed objective. Only inner-CV residuals from the Sobol screen enter.
     if clock.arm == "g1_adaptive":
         epsilons = np.clip(-.01 * best.best_split_scores_, 1e-12 * scales, 1e-6 * scales)
     journal.append(dict(event="g1_smoothing", arm=clock.arm, fold_training_sd=scales,
                         screen_fold_mae=-best.best_split_scores_, refinement_epsilon=epsilons))
-    selected = _starts(points, scores, np.r_[hi-lo, np.ones(n)])
+    starts_in_pool = _starts(points[valid], np.asarray(scores)[valid], np.r_[hi-lo, np.ones(n)])
+    selected = [int(valid[i]) for i in starts_in_pool]
 
     def starts():
         return [(scores[i], i, points[i]) for i in selected]
@@ -106,6 +120,9 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
                 return 1e20, -jac
             w /= total
             mae, loss, grad = trial(x, branch, rung)
+            if grad is None:
+                delta = x - incumbent[2]
+                return 1e6 + delta @ delta, 2 * delta
             if mae < incumbent[0]:
                 incumbent = (mae, branch, x)
             dw = grad[n+1:]
@@ -203,7 +220,7 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
             for i in selected[1:]:
                 scores[i] = np.inf
             scores[lead] = -score
-    reserve = iter(i for i in np.argsort(scores) if i not in selected)
+    reserve = iter(i for i in np.argsort(scores) if i not in selected and i in valid)
     if mixture:
         from composite_krr.search.kite.screening import expand
         base, extras = cache, {}
@@ -217,9 +234,14 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
                 continue
             screen_limit = end - .15 * clock.budget
             cache = base
-            cache, blocks, x = expand(base, extras, best.best_params_, prefix, legal,
-                build_alternate, lambda: perf_counter() >= screen_limit, journal, cycle, epsilons,
-                source_blocks=source_blocks)
+            try:
+                cache, blocks, x = expand(base, extras, best.best_params_, prefix, legal,
+                    build_alternate, lambda: perf_counter() >= screen_limit, journal, cycle, epsilons,
+                    source_blocks=source_blocks)
+            except InvalidCandidate as exc:
+                journal.append(dict(event="g3_screen_rejected", cycle=cycle,
+                                    fold=exc.fold, reason=str(exc)))
+                break
             n = len(blocks)
             bounds = [*np.log([alpha_bounds, *(legal[i] for i in blocks)]), *([(0., 1.)] * n)]
             jac = np.r_[np.zeros(n+1), np.ones(n)]

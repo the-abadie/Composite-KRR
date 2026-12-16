@@ -53,6 +53,63 @@ def _inverse_and_slope(transformer, values):
     return values * sd + float(transformer.mean_[0]), sd
 
 
+class InvalidCandidate(FloatingPointError):
+    """Nonfinite arithmetic for a particular trial, distinct from a failed solve."""
+
+    def __init__(self, fold, message):
+        super().__init__(message)
+        self.fold = fold
+
+
+def _fold_loss(error, eps, slope):
+    """Smoothed MAE and its adjoint, preserving ordinary line-search roundoff."""
+    torch = require_torch()
+    if not 0. < eps < float("inf"):
+        raise ValueError("KITE smoothing must be positive and finite")
+    info = torch.finfo(error.dtype)
+    limit = (info.max / 2)**.5
+    absolute = error.abs()
+    large = absolute > limit
+    # Retain the released operation order for ordinary inputs. Use hypot
+    # when eps itself could underflow, overflow or materially affect a large radius.
+    if info.tiny**.5 <= eps <= limit * info.eps:
+        # Above the limit, eps is too small to change the rounded radius.
+        ordinary = (absolute.clamp_max(limit).square() + eps**2).sqrt()
+        radius = torch.where(large, absolute, ordinary)
+    else:
+        radius = torch.hypot(error, error.new_full((), eps))
+
+    def mean(values):
+        # An overflowing sum does not imply an overflowing average.
+        avg = values.mean()
+        return torch.where(avg.isinf(), (values / values.numel()).sum(), avg)
+
+    mae = mean(absolute)
+    loss = mean(radius) - eps
+    # Rationalize r - eps near zero, without forming e² or r + eps.
+    ratio = error / radius
+    small = mean(error * ratio / (1. + eps / radius))
+    loss = torch.where(loss < .01 * eps, small, loss)
+    if slope is None:
+        return mae, loss, None
+    # Normalize first if either factor could overflow the intermediate product.
+    scaled = slope / error.numel()
+    reorder = large | (abs(scaled) > limit) | (absolute < info.tiny**.5)
+    g = scaled * torch.where(reorder, ratio, error) / torch.where(reorder, 1., radius)
+    return mae, loss, g
+
+
+def fold_mean(values):
+    """Average finite fold results even when their sum exceeds float64."""
+    values = np.asarray(values)
+    with np.errstate(over="ignore"):
+        result = values.mean(axis=0)
+    if not np.isfinite(result).all():
+        scale = np.maximum(1., np.max(np.abs(values), axis=0))
+        result = (values / scale).mean(axis=0) * scale
+    return result
+
+
 class FoldCholeskyError(ArithmeticError):
     """A specific CV candidate failed to factor on one training fold."""
     def __init__(self, fold, message):
@@ -80,6 +137,39 @@ def _promoted_kernel(distances, gammas, weights, kernel_types):
                 target.addcmul_(term, weights[j])
             del term
     return first.unpack(out) if packed else out
+
+
+def deferred_gradient(cache, x, vectors, *, profile=None):
+    """Contract cached adjoints without repeating either Cholesky solve."""
+    torch = require_torch()
+    with torch.no_grad():
+        n = cache.n_components
+        cache = at_point(cache, x)
+        params = vectors[0][0].new_tensor(x)
+        alpha, gamma, weights = params[0].exp(), params[1:n+1].exp(), params[-n:]
+        zero = np.asarray(x[-n:]) == 0
+        if profile:
+            skipped = int(zero.sum())
+            profile.terms['bandwidth'] += 2 * len(vectors) * (n - skipped)
+            profile.terms['bandwidth_skipped'] += 2 * len(vectors) * skipped
+        rows = []
+        for fold, (c, g, v) in zip(cache.folds, vectors, strict=True):
+            args = (gamma, weights, cache.kernel_types)
+            with profile.phase('gradient') if profile else nullcontext():
+                d = _contract(fold.validation_train_distances, g, c, *args, zero=zero)
+                d -= _contract(fold.train_distances, v, c, *args, zero=zero)
+            rows.append(torch.cat(((-alpha * v.dot(c)).reshape(1), d)))
+        values = torch.stack(rows)
+        grad = values.mean(dim=0).cpu().numpy()
+        if profile:
+            profile.collect()
+    if np.isfinite(grad).all():
+        return grad
+    values = values.cpu().numpy()
+    if not np.isfinite(values).all():
+        fold = np.argwhere(~np.isfinite(values))[0, 0]
+        raise InvalidCandidate(int(fold), "Nonfinite KITE gradient")
+    return fold_mean(values)
 
 
 def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None, *, defer_gradient=False, profile=None):
@@ -152,30 +242,41 @@ def evaluate(cache, x, gradient=True, epsilons=None, adjoints=None, *, defer_gra
             prediction, slope = _inverse_and_slope(fold.target_transformer, val @ c)
             error = prediction - fold.y_validation_torch.flatten()
             eps = 1e-4 * _fold_scale(fold) if epsilons is None else epsilons[i]
-            radius = (error.square() + eps**2).sqrt()
-            row = torch.stack((error.abs().mean(), radius.mean() - eps))
-            if gradient:
-                g = (slope / error.numel()) * error / radius
-                # Reuse the primal factor for the adjoint, independent of parameter count.
-                with profile.phase('adjoint_solve') if profile else nullcontext():
-                    v = torch.cholesky_solve((val.T @ g)[:, None], factor).flatten()
+            mae, loss, g = _fold_loss(error, eps, slope if gradient else None)
+            if not gradient:
+                check = (slope.abs().amax(),) if torch.is_tensor(slope) else ()
+                rows.append(torch.stack((mae, loss, *check)))
+                del factor, val
+                continue
+            # Reuse the primal factor for the adjoint, independent of parameter count.
+            with profile.phase('adjoint_solve') if profile else nullcontext():
+                v = torch.cholesky_solve((val.T @ g)[:, None], factor).flatten()
             del factor, val
-            if gradient:
-                if adjoints is not None:
-                    adjoints.append((c, g, v))
-                if defer_gradient:
-                    if adjoints is None:
-                        raise ValueError("Deferred gradients require adjoint storage")
-                    rows.append(row)
-                    continue
-                with profile.phase('gradient') if profile else nullcontext():
-                    deriv = _contract(fold.validation_train_distances, g, c, gamma, weights, cache.kernel_types, zero=zero)
-                    deriv -= _contract(fold.train_distances, v, c, gamma, weights, cache.kernel_types, zero=zero)
-                row = torch.cat((row, (-alpha * v.dot(c)).reshape(1), deriv))
-            rows.append(row)
+            if adjoints is not None:
+                adjoints.append((c, g, v))
+            if defer_gradient:
+                if adjoints is None:
+                    raise ValueError("Deferred gradients require adjoint storage")
+                # Check deferred adjoints in the same host transfer as the scores.
+                rows.append(torch.stack((mae, loss, c.abs().amax(), g.abs().amax(), v.abs().amax())))
+                continue
+            with profile.phase('gradient') if profile else nullcontext():
+                deriv = _contract(fold.validation_train_distances, g, c, gamma, weights, cache.kernel_types, zero=zero)
+                deriv -= _contract(fold.train_distances, v, c, gamma, weights, cache.kernel_types, zero=zero)
+            rows.append(torch.cat((torch.stack((mae, loss, -alpha * v.dot(c))), deriv)))
         values = torch.stack(rows).cpu().numpy()
         if profile:
             profile.collect()
     if not np.isfinite(values).all():
-        raise FloatingPointError("Nonfinite G1 CV result.")
-    return values[:, 0], values[:, 1].mean(), values[:, 2:].mean(axis=0)
+        fold, column = np.argwhere(~np.isfinite(values))[0]
+        reason = "prediction or loss" if column < 2 else "adjoint or gradient"
+        raise InvalidCandidate(int(fold), f"Nonfinite KITE {reason}")
+    if gradient and defer_gradient:
+        # A finite adjoint can still overflow an outer product. Contract unusual
+        # magnitudes before committing the score, caching the result for Local.
+        if np.max(values[:, 2:]) > np.finfo(values.dtype).max**.25:
+            grad = deferred_gradient(cache, x, adjoints, profile=profile)
+            if hasattr(adjoints, "exact_gradient"):
+                adjoints.exact_gradient = grad
+    gradient_mean = fold_mean(values[:, 2:]) if gradient and not defer_gradient else np.empty(0, dtype=values.dtype)
+    return values[:, 0], fold_mean(values[:, 1]), gradient_mean
