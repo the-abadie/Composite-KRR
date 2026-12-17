@@ -22,7 +22,7 @@ model serialized with earlier import paths, use its recorded engine revision.
 ## Search controls and evidence
 
 **[KITE 1.2 standard](../presets/kite-1.2.json)** reuses staged screening
-distances across cycles with a 3 GiB host cap per search. It keeps
+distances across cycles with a 6 GiB host cap per search. It keeps
 the [KITE 1.1](#kite-11-release) preprocessing, precision and search budget.
 See [cache options](#reusing-staged-g4-distances) to resize or disable it.
 
@@ -648,7 +648,7 @@ measure wall-time savings.
 #### Reusing staged G4 distances
 
 The `kite-1.2` template sets `search.g4_budget.screening_cache_bytes`
-to `3221225472` (3 GiB) and `screening_cache_across_cycles` to `true`.
+to `6442450944` (6 GiB) and `screening_cache_across_cycles` to `true`.
 A cache hit can avoid repeating fold preprocessing and distance construction.
 Admission copies the selected geometry into the active set. Subsequent
 screens reuse distances and fold medians while recomputing slopes at
@@ -658,7 +658,8 @@ the current incumbent. The store is released before any final rescore.
 |---|---|
 | `--set search.g4_budget.screening_cache_bytes=67108864` | Retain up to 64 MiB per search across cycles. |
 | `--set search.g4_budget.screening_cache_bytes=268435456` | Use the earlier 256 MiB development cap per search. |
-| `--set search.g4_budget.screening_cache_bytes=6442450944` | Allow up to 6 GiB of retained host distances per search. |
+| `--set search.g4_budget.screening_cache_bytes=3221225472` | Cap retained host distances at 3 GiB per search. |
+| `--set search.g4_budget.screening_cache_bytes=12884901888` | Test a 12 GiB cap per search on a larger working set. |
 | `--set search.g4_budget.screening_cache_by_fold=true` | Experimentally retain individual folds at the selected byte limit. |
 | `--set search.g4_budget.screening_cache_bytes=0` | Disable both admission and cross-cycle reuse. |
 | `--set search.g4_budget.screening_cache_across_cycles=false` | Reuse through admission only, then drop the retained entries after each screen. |

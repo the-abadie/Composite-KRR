@@ -184,10 +184,10 @@ class DistanceTests(unittest.TestCase):
             by_fold = "search.g4_budget.screening_cache_by_fold"
             for label, options, limit, keep in [
                 ("off", {cap: 0}, 0, False),
-                ("admit", {across: False}, 3 * 2**30, False),
-                ("across", {}, 3 * 2**30, True),
+                ("admit", {across: False}, 6 * 2**30, False),
+                ("across", {}, 6 * 2**30, True),
                 ("stress", {cap: 21000}, 21000, True),
-                ("folds", {by_fold: True}, 3 * 2**30, True),
+                ("folds", {by_fold: True}, 6 * 2**30, True),
                 ("partial", {by_fold: True, cap: 7000}, 7000, True),
             ]:
                 out = root / label / "g4h20" / "seed_1"

@@ -41,7 +41,7 @@ class ProjectTests(unittest.TestCase):
         for preset, digest in {
             "kite-1.0": "b9b5303e370d6c2900aa8b3f08d234e4c3628c338e931b0d0a0fd6a9f5ae6e7b",
             "kite-1.1": "c0ab235001e5b794ef043659423c160b09c21938fd19d679d51ae6acf4c4bf43",
-            "kite-1.2": "1e074ea268bac32e7d76873904198f38c78fac5f416d46c600717a9da69456ff",
+            "kite-1.2": "dfe56bac02ba7fb783b7cec26809e4f013abcdba338cac0c1f5db954fcad2d18",
         }.items():
             with self.subTest(preset=preset):
                 data = (ROOT / f"presets/{preset}.json").read_bytes()
@@ -55,15 +55,15 @@ class ProjectTests(unittest.TestCase):
         previous = generate(kite, "--preset", "kite-1.1")
         current = generate(kite)
         cache = current["search"]["g4_budget"]
-        self.assertEqual(cache["screening_cache_bytes"], 3 * 2**30)
+        self.assertEqual(cache["screening_cache_bytes"], 6 * 2**30)
         self.assertIs(cache["screening_cache_across_cycles"], True)
         config = KRRConfig.from_mapping(current)
-        resized = config.with_overrides({"search.g4_budget.screening_cache_bytes": 6 * 2**30})
-        self.assertEqual(resized.spec.search.g4_budget.screening_cache_bytes, 6 * 2**30)
+        resized = config.with_overrides({"search.g4_budget.screening_cache_bytes": 12 * 2**30})
+        self.assertEqual(resized.spec.search.g4_budget.screening_cache_bytes, 12 * 2**30)
         self.assertTrue(resized.spec.search.g4_budget.screening_cache_across_cycles)
         admission = config.with_overrides({"search.g4_budget.screening_cache_across_cycles": False})
         self.assertFalse(admission.spec.search.g4_budget.screening_cache_across_cycles)
-        self.assertEqual(admission.spec.search.g4_budget.screening_cache_bytes, 3 * 2**30)
+        self.assertEqual(admission.spec.search.g4_budget.screening_cache_bytes, 6 * 2**30)
 
         disabled = config.with_overrides({"search.g4_budget.screening_cache_bytes": 0})
         self.assertFalse(disabled.spec.search.g4_budget.screening_cache_across_cycles)

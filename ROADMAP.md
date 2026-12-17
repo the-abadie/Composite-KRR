@@ -4,7 +4,7 @@ The released control is [KITE 1.1](presets/kite-1.1.json). Staged Bayes is
 the compatibility and method comparison control. The [1.2 development
 template](presets/kite-1.2.json) selects cross-cycle distance reuse from
 [#3](https://github.com/the-abadie/KITE/issues/3) with a configurable
-3 GiB host cap per search from [#10](https://github.com/the-abadie/KITE/issues/10).
+6 GiB host cap per search from [#10](https://github.com/the-abadie/KITE/issues/10).
 Check the combined recipe before tagging 1.2.0.
 
 ## Proposed order
