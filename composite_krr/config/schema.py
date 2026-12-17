@@ -241,6 +241,8 @@ class G4Budget(ConfigModel):
         description="Retained host distance bytes per search. Zero disables admission and cross-cycle reuse.")
     screening_cache_across_cycles: bool = Field(default=False, exclude_if=lambda v: not v,
         description="Keep the byte-limited alternate distance store across expansion screens in this search.")
+    screening_cache_by_fold: bool = Field(default=False, exclude_if=lambda v: not v,
+        description="Retain ordered folds independently under the same host byte limit.")
     prune_trial_weights: bool = Field(default=False,
         description="Zero weights below 1e-12 and renormalize each local CV trial, retaining weight gradients.")
     low_gain_stopping: bool = Field(default=True,
@@ -275,11 +277,12 @@ class G4Budget(ConfigModel):
     @classmethod
     def resolve_screening_cache(cls, data):
         # An explicit zero opts out even when the loaded preset enables both stages.
-        if isinstance(data, Mapping) and data.get("screening_cache_across_cycles") is True:
+        if isinstance(data, Mapping) and (data.get("screening_cache_across_cycles") is True
+                                         or data.get("screening_cache_by_fold") is True):
             if "screening_cache_bytes" not in data:
-                raise ValueError("Cross-cycle reuse requires a positive screening_cache_bytes limit.")
+                raise ValueError("Screening reuse requires a positive screening_cache_bytes limit.")
             if data["screening_cache_bytes"] == 0:
-                return {**data, "screening_cache_across_cycles": False}
+                return {**data, "screening_cache_across_cycles": False, "screening_cache_by_fold": False}
         return data
 
 

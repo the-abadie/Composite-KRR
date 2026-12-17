@@ -657,18 +657,20 @@ the current incumbent. The store is released before any final rescore.
 | Override on a 1.2 template | Effect |
 |---|---|
 | `--set search.g4_budget.screening_cache_bytes=67108864` | Retain up to 64 MiB per search across cycles. |
+| `--set search.g4_budget.screening_cache_bytes=3221225472` | Allow up to 3 GiB of retained host distances per search. |
+| `--set search.g4_budget.screening_cache_by_fold=true` | Experimentally retain individual folds at the selected byte limit. |
 | `--set search.g4_budget.screening_cache_bytes=0` | Disable both admission and cross-cycle reuse. |
 | `--set search.g4_budget.screening_cache_across_cycles=false` | Reuse through admission only, then drop the retained entries after each screen. |
 
 Use the same fields in JSON or pass overrides to `kite.py run`, `validate`
-or `resolve`. An explicit zero overrides the lifetime switch and the
-resolved configuration omits both inactive fields. Configurations that
-omit both fields, including the released 1.0 and 1.1 presets, keep reuse
+or `resolve`. An explicit zero overrides both switches and the
+resolved configuration omits all inactive cache fields. Configurations that
+omit these fields, including the released 1.0 and 1.1 presets, keep reuse
 disabled. For a custom configuration, provide a positive byte limit to
 enable admission reuse and set the lifetime switch to true for reuse
 across cycles. Multiple concurrent searches each have their own limit.
 
-A single entry holds one descriptor and metric across all ordered folds,
+By default an entry holds one descriptor and metric across all ordered folds,
 including train/train panels, validation/train distances and bandwidth
 medians. Sibling radial profiles share those distances. Production builds,
 preprocessing and precision are fixed for one search. Full-precision retries
@@ -677,13 +679,25 @@ payloads. It excludes the active set, the current streamed alternate, Python
 metadata, allocator overhead and solver workspaces. Entries larger than the
 limit bypass storage. Otherwise the least recently used entries go first.
 
+With `screening_cache_by_fold`, each ordered split has its own entry
+and median. A request reads all available folds before inserting any
+misses. Screening builds only missing folds. Admission builds missing
+folds directly for the active set and preserves the incumbent's split
+and target metadata. This can help when only part of a geometry fits.
+Scanning many descriptors may still evict every fold before reuse.
+
 With reuse or `reporting.search_profile`, each fresh G4 `g3_screen` in
-`search_history.jsonl` includes `distances`. A build is a complete alternate
-geometry, including builds for probes, restoration and admission. Rebuilds
+`search_history.jsonl` includes `distances`. A build is a geometry request
+that builds at least one fold, including probes, restoration and admission. Rebuilds
 are the subset previously built in this search. `fold_builds` counts the
 individual fold pairs. `admission_hits` counts avoided builds including
 temporary probes and restores. `screen_hits` counts geometries reused for
-slope calculations. The record also gives evictions, oversized
+slope calculations. Both hit counts require complete reuse. Compare
+`screen_fold_hits`, `admission_fold_hits`, `fold_builds` and `fold_rebuilds`
+for the actual work saved, including partial hits. Screen diagnostics
+report the corresponding hits as `staged_folds` and `promotion_folds`.
+The `by_fold` flag identifies the unit of eviction and oversize counts.
+The record also gives evictions, oversized
 entries, the byte limit, peak and ending retained bytes, host wall seconds,
 and distance payload bytes copied to stage (`d2h_bytes`) and score or
 promote (`h2d_bytes`) alternates. These counters exclude descriptor inputs,
