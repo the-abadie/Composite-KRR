@@ -36,7 +36,8 @@ requests a GPU. Match both `execution.torch.device` and
 For a NumPy starting point, use `kite.py template --preset staged-bayes`.
 
 The 1.2 preset reuses screening distances across cycles. Each search may
-retain up to 256 MiB of host RAM for these matrices. Set
+retain up to 3 GiB of host RAM for these matrices, allocated on demand. Budget
+for each concurrent search separately. Set
 `search.g4_budget.screening_cache_bytes` to another byte limit or to
 `0` to disable reuse. See [cache options](docs/reference.md#reusing-staged-g4-distances).
 

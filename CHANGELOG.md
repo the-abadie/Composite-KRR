@@ -8,8 +8,14 @@ unlabelled configurations and the Staged Bayes default in `krr_cli.py` keep
 their previous behavior.
 
 - [#8](https://github.com/the-abadie/KITE/pull/8) reuses G4 screening
-  distances at admission and across cycles. The new preset retains up to
-  256 MiB of host matrices per search. Set
+  distances at admission and across cycles.
+- [#10](https://github.com/the-abadie/KITE/issues/10) raises the development
+  cap from 256 MiB to 3 GiB per search. In the [Tier 2 ADED comparison](../reports/studies/optimizers/kite_issue10/README.md)
+  at `71f6b36`, all 12 large pairs ran faster with identical predictions.
+  Search and elapsed time fell 2.37% and 2.18%, below the planned 5% and
+  3% targets. The approved choice accepts up to about 3 GiB more peak host
+  memory on these workloads for the consistent saving. Whole geometries
+  remain the default. Set
   `search.g4_budget.screening_cache_bytes` to another byte limit or to
   zero to [disable reuse](docs/reference.md#reusing-staged-g4-distances).
 - The [Tier 1 ADED comparison](https://github.com/the-abadie/KITE/issues/3#issuecomment-7786573296)
