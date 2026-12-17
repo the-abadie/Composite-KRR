@@ -16,6 +16,19 @@ from tests import ROOT
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_fixed_policy_is_opt_in(self):
+        self.assertNotIn("screening_cache_policy", G4Budget().model_dump())
+        with self.assertRaisesRegex(ValueError, "positive screening_cache_bytes"):
+            G4Budget(screening_cache_policy="fixed")
+        with self.assertRaises(ValueError):
+            G4Budget(screening_cache_policy="random", screening_cache_bytes=320)
+        with self.assertRaises(ValueError):
+            G4Budget(screening_cache_policy="random", screening_cache_bytes=0, screening_cache_across_cycles=True)
+        self.assertEqual(G4Budget(screening_cache_policy="fixed", screening_cache_bytes=0).model_dump(),
+                         G4Budget().model_dump())
+        self.assertEqual(G4Budget(screening_cache_policy="lru", screening_cache_bytes=320).model_dump(),
+                         G4Budget(screening_cache_bytes=320).model_dump())
+
     def test_reuse_requires_explicit_integer_budget(self):
         self.assertNotIn("screening_cache_bytes", G4Budget().model_dump())
         for invalid in (-1, True, 1.25):
@@ -110,6 +123,29 @@ class DistanceTests(unittest.TestCase):
             self.assertEqual(build.call_count, 8)
             self.assertEqual(stats["peak_bytes"], 2 * size)
 
+    def test_fixed_retention_streams_misses_without_replacing_the_first_entries(self):
+        for by_fold in (False, True):
+            base, build = self.fixture()
+            staging = ScreeningDistances(build, 2 * 320, across_cycles=True, by_fold=by_fold,
+                                         policy="fixed")
+            for cycle in range(2):
+                staging.start_screen()
+                staging.stage(0, "laplacian", 2)
+                staging.stage(1, "laplacian", 2)
+                transient = staging.stage(0, "mahalanobis:power:2.0", 2)
+                self.assertEqual(transient.medians, (3., 6.))
+                staging.promote(base, 0, "l1:matern32")
+                staging.promote(base, 0, "mahalanobis:matern32")
+                stats = staging.finish_screen()
+                self.assertEqual(stats["policy"], "fixed")
+                self.assertEqual(stats["bypassed"], 2 if by_fold else 1)
+                self.assertEqual((stats["retained_bytes"], stats["evictions"], stats["oversized"]), (640, 0, 0))
+                self.assertEqual((stats["screen_hits"], stats["admission_hits"]), (2 * cycle, 1))
+                self.assertEqual(stats["fold_builds"], 8 - 4 * cycle)
+            staging.clear()
+            self.assertEqual(staging.retained, 0)
+            self.assertFalse(staging.entries)
+
     def test_partial_fold_reuse_for_screen_and_promotion(self):
         for normalization, dtype, size in [("standard", "float64", 160), ("none", "float64", 160),
                                             ("standard", "float32", 80)]:
@@ -182,11 +218,14 @@ class DistanceTests(unittest.TestCase):
             cap = "search.g4_budget.screening_cache_bytes"
             across = "search.g4_budget.screening_cache_across_cycles"
             by_fold = "search.g4_budget.screening_cache_by_fold"
+            policy = "search.g4_budget.screening_cache_policy"
             for label, options, limit, keep in [
                 ("off", {cap: 0}, 0, False),
                 ("admit", {across: False}, 6 * 2**30, False),
                 ("across", {}, 6 * 2**30, True),
                 ("stress", {cap: 21000}, 21000, True),
+                # Three of four alternates fit. A retained winner can also be active next cycle.
+                ("fixed", {cap: 62208, policy: "fixed"}, 62208, True),
                 ("folds", {by_fold: True}, 6 * 2**30, True),
                 ("partial", {by_fold: True, cap: 7000}, 7000, True),
             ]:
@@ -221,7 +260,11 @@ class DistanceTests(unittest.TestCase):
                     self.assertEqual(cost["cache_hits"].get("promotion_folds", 0), snapshot["admission_fold_hits"])
                     self.assertEqual(cost["after"]["staged_host_bytes"], snapshot["retained_bytes"])
                     self.assertEqual(cost["host_to_device_bytes"] + cost["device_to_host_bytes"], 0)
-                if label in ("stress", "partial"):
+                if label == "fixed":
+                    self.assertTrue(all(s["policy"] == "fixed" and not s["evictions"] for s in stats))
+                    self.assertGreater(sum(s["bypassed"] for s in stats), 0)
+                    self.assertGreater(sum(s["screen_hits"] for s in stats), 0)
+                elif label in ("stress", "partial"):
                     self.assertTrue(any(s["evictions"] and s["rebuilds"] for s in stats))
                     if label == "partial":
                         self.assertTrue(any(s["admission_fold_hits"] or s["screen_fold_hits"] for s in stats))

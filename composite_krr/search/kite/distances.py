@@ -28,11 +28,12 @@ class ScreeningDistances:
     Never use this store in a precision retry, final rescore or refit.
     """
 
-    def __init__(self, build, limit=0, *, across_cycles=False, by_fold=False):
+    def __init__(self, build, limit=0, *, across_cycles=False, by_fold=False, policy="lru"):
         self.build = build
         self.limit = limit
         self.across_cycles = across_cycles
         self.by_fold = by_fold
+        self.policy = policy
         self.entries = OrderedDict()
         self.retained = 0
         self.seen = set()
@@ -45,6 +46,8 @@ class ScreeningDistances:
                           screen_fold_hits=0, admission_fold_hits=0, fold_rebuilds=0,
                           builds=0, rebuilds=0, fold_builds=0, admission_hits=0,
                           screen_hits=0, evictions=0, oversized=0, d2h_bytes=0, h2d_bytes=0)
+        if self.policy == "fixed":
+            self.stats.update(policy="fixed", bypassed=0)
 
     def clear(self):
         self.entries.clear()
@@ -69,9 +72,10 @@ class ScreeningDistances:
             keys = [key]
             entry = self.entries.get(key)
             hits = n_folds if entry else 0
-        for k in keys:
-            if k in self.entries:
-                self.entries.move_to_end(k)
+        if self.policy == "lru":
+            for k in keys:
+                if k in self.entries:
+                    self.entries.move_to_end(k)
 
         action = "admission" if promotion else "screen"
         trace_key = "promotion" if promotion else "staged"
@@ -98,6 +102,11 @@ class ScreeningDistances:
         size = entry.nbytes
         if size > self.limit:
             self.stats["oversized"] += 1
+            return
+        # Repeated scans can evict every entry just before its next use.
+        # The caller can still score this transient geometry without retaining it.
+        if self.policy == "fixed" and self.retained + size > self.limit:
+            self.stats["bypassed"] += 1
             return
         while self.retained + size > self.limit:
             self.retained -= self.entries.popitem(last=False)[1].nbytes

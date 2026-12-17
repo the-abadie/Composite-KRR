@@ -661,6 +661,7 @@ the current incumbent. The store is released before any final rescore.
 | `--set search.g4_budget.screening_cache_bytes=3221225472` | Cap retained host distances at 3 GiB per search. |
 | `--set search.g4_budget.screening_cache_bytes=12884901888` | Test a 12 GiB cap per search on a larger working set. |
 | `--set search.g4_budget.screening_cache_by_fold=true` | Experimentally retain individual folds at the selected byte limit. |
+| `--set 'search.g4_budget.screening_cache_policy="fixed"'` | Keep the first entries that fit and stream the rest without evicting retained distances. |
 | `--set search.g4_budget.screening_cache_bytes=0` | Disable both admission and cross-cycle reuse. |
 | `--set search.g4_budget.screening_cache_across_cycles=false` | Reuse through admission only, then drop the retained entries after each screen. |
 
@@ -679,7 +680,23 @@ preprocessing and precision are fixed for one search. Full-precision retries
 and the final refit bypass the store. The limit covers retained tensor
 payloads. It excludes the active set, the current streamed alternate, Python
 metadata, allocator overhead and solver workspaces. Entries larger than the
-limit bypass storage. Otherwise the least recently used entries go first.
+limit bypass storage. By default the least recently used entries go first
+(`screening_cache_policy=lru`).
+
+For repeated scans that overflow the cache, try the experimental fixed
+policy at a matched limit. For example, append both overrides to a
+`kite.py run` command for a 3 GiB whole-geometry cache.
+
+```sh
+--set search.g4_budget.screening_cache_bytes=3221225472 --set 'search.g4_budget.screening_cache_policy="fixed"'
+```
+
+Each miss is still scored in order. An entry that fits the cap but exceeds
+the remaining space is used transiently. It may need rebuilding at admission.
+Fixed retention respects the same fold and lifetime settings as LRU.
+Its `distances` journal adds `policy="fixed"` and `bypassed` (skipped insertions
+due to occupied space, excluding oversized entries). Zero bytes disables
+retention and resets the policy to LRU.
 
 With `screening_cache_by_fold`, each ordered split has its own entry
 and median. A request reads all available folds before inserting any

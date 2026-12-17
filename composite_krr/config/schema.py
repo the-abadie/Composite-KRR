@@ -243,6 +243,8 @@ class G4Budget(ConfigModel):
         description="Keep the byte-limited alternate distance store across expansion screens in this search.")
     screening_cache_by_fold: bool = Field(default=False, exclude_if=lambda v: not v,
         description="Retain ordered folds independently under the same host byte limit.")
+    screening_cache_policy: Literal["lru", "fixed"] = Field(default="lru", exclude_if=lambda v: v == "lru",
+        description="Evict least recently used entries, or retain the first entries that fit and stream the rest.")
     prune_trial_weights: bool = Field(default=False,
         description="Zero weights below 1e-12 and renormalize each local CV trial, retaining weight gradients.")
     low_gain_stopping: bool = Field(default=True,
@@ -278,11 +280,13 @@ class G4Budget(ConfigModel):
     def resolve_screening_cache(cls, data):
         # An explicit zero opts out even when the loaded preset enables both stages.
         if isinstance(data, Mapping) and (data.get("screening_cache_across_cycles") is True
-                                         or data.get("screening_cache_by_fold") is True):
+                                         or data.get("screening_cache_by_fold") is True
+                                         or data.get("screening_cache_policy") == "fixed"):
             if "screening_cache_bytes" not in data:
                 raise ValueError("Screening reuse requires a positive screening_cache_bytes limit.")
-            if data["screening_cache_bytes"] == 0:
-                return {**data, "screening_cache_across_cycles": False, "screening_cache_by_fold": False}
+            if data["screening_cache_bytes"] == 0 and data.get("screening_cache_policy", "lru") in ("lru", "fixed"):
+                return {**data, "screening_cache_across_cycles": False, "screening_cache_by_fold": False,
+                        "screening_cache_policy": "lru"}
         return data
 
 
