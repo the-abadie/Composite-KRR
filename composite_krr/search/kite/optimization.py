@@ -168,7 +168,9 @@ def optimize(cache, alpha_bounds, prior, legal, seed, prefix, journal, clock, *,
     staging = None
     if limit or search.profile or instrument:
         staging = ScreeningDistances(build_alternate, limit,
-                                     across_cycles=getattr(budget, "screening_cache_across_cycles", False))
+                                     across_cycles=getattr(budget, "screening_cache_across_cycles", False),
+                                     by_fold=getattr(budget, "screening_cache_by_fold", False),
+                                     policy=getattr(budget, "screening_cache_policy", "lru"))
 
     def screen(screened, cycle, *, diagnostic=False, branch=None):
         try:

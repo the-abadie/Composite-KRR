@@ -17,7 +17,7 @@ class Staged:
 
     @property
     def nbytes(self):
-        return sum(matrix.nbytes for pair in self.matrices for matrix in pair)
+        return sum(matrix.nbytes for pair in self.matrices if pair is not None for matrix in pair)
 
 
 class ScreeningDistances:
@@ -28,10 +28,12 @@ class ScreeningDistances:
     Never use this store in a precision retry, final rescore or refit.
     """
 
-    def __init__(self, build, limit=0, *, across_cycles=False):
+    def __init__(self, build, limit=0, *, across_cycles=False, by_fold=False, policy="lru"):
         self.build = build
         self.limit = limit
         self.across_cycles = across_cycles
+        self.by_fold = by_fold
+        self.policy = policy
         self.entries = OrderedDict()
         self.retained = 0
         self.seen = set()
@@ -40,9 +42,12 @@ class ScreeningDistances:
     def start_screen(self, trace=None):
         self.trace = trace
         self.started = perf_counter()
-        self.stats = dict(limit_bytes=self.limit, peak_bytes=self.retained,
+        self.stats = dict(limit_bytes=self.limit, peak_bytes=self.retained, by_fold=self.by_fold,
+                          screen_fold_hits=0, admission_fold_hits=0, fold_rebuilds=0,
                           builds=0, rebuilds=0, fold_builds=0, admission_hits=0,
                           screen_hits=0, evictions=0, oversized=0, d2h_bytes=0, h2d_bytes=0)
+        if self.policy == "fixed":
+            self.stats.update(policy="fixed", bypassed=0)
 
     def clear(self):
         self.entries.clear()
@@ -53,11 +58,43 @@ class ScreeningDistances:
             self.clear()
         return dict(self.stats, retained_bytes=self.retained, seconds=perf_counter() - self.started)
 
-    def _record_build(self, key, folds):
-        self.stats["builds"] += 1
-        self.stats["fold_builds"] += folds
-        self.stats["rebuilds"] += int(key in self.seen)
-        self.seen.add(key)
+    def _lookup(self, key, n_folds, *, promotion):
+        """Read the whole request before inserting misses can evict later hits."""
+        if self.by_fold:
+            keys = [(*key, j) for j in range(n_folds)]
+            parts = [self.entries.get(k) for k in keys]
+            hits = sum(part is not None for part in parts)
+            entry = None
+            if hits:
+                entry = Staged(tuple(part.matrices[0] if part else None for part in parts),
+                               tuple(part.medians[0] if part else None for part in parts))
+        else:
+            keys = [key]
+            entry = self.entries.get(key)
+            hits = n_folds if entry else 0
+        if self.policy == "lru":
+            for k in keys:
+                if k in self.entries:
+                    self.entries.move_to_end(k)
+
+        action = "admission" if promotion else "screen"
+        trace_key = "promotion" if promotion else "staged"
+        self.stats[action + "_fold_hits"] += hits
+        if hits and self.trace:
+            self.trace.hits[trace_key + "_folds"] += hits
+        if hits == n_folds:
+            self.stats[action + "_hits"] += 1
+            if self.trace:
+                self.trace.hits[trace_key] += 1
+        else:
+            # Every request covers all folds, including on the first build.
+            self.stats["builds"] += 1
+            self.stats["fold_builds"] += n_folds - hits
+            if key in self.seen:
+                self.stats["rebuilds"] += 1
+                self.stats["fold_rebuilds"] += n_folds - hits
+            self.seen.add(key)
+        return entry
 
     def _retain(self, key, entry):
         if not self.limit:
@@ -65,6 +102,11 @@ class ScreeningDistances:
         size = entry.nbytes
         if size > self.limit:
             self.stats["oversized"] += 1
+            return
+        # Repeated scans can evict every entry just before its next use.
+        # The caller can still score this transient geometry without retaining it.
+        if self.policy == "fixed" and self.retained + size > self.limit:
+            self.stats["bypassed"] += 1
             return
         while self.retained + size > self.limit:
             self.retained -= self.entries.popitem(last=False)[1].nbytes
@@ -75,16 +117,16 @@ class ScreeningDistances:
 
     def stage(self, index, family, n_folds):
         key = index, metric_of(family)
-        if key in self.entries:
-            self.stats["screen_hits"] += 1
-            if self.trace:
-                self.trace.hits["staged"] += 1
-            self.entries.move_to_end(key)
-            return self.entries[key]
-        self._record_build(key, n_folds)
+        cached = self._lookup(key, n_folds, promotion=False)
+        if cached and None not in cached.matrices:
+            return cached
         matrices, medians = [], []
         build = self.trace.builder(self.build, "stage") if self.trace else self.build
         for j in range(n_folds):
+            if cached and cached.matrices[j] is not None:
+                matrices.append(cached.matrices[j])
+                medians.append(cached.medians[j])
+                continue
             fold, = build(index, family, fold_index=j).folds
             train, = fold.train_distances
             valid, = fold.validation_train_distances
@@ -95,25 +137,31 @@ class ScreeningDistances:
             record_transfer(train, "cpu")
             record_transfer(valid, "cpu")
             matrices.append((train.to(device="cpu", dtype=train.dtype), valid.cpu()))
+            if self.by_fold:
+                self._retain((*key, j), Staged((matrices[-1],), (medians[-1],)))
             del fold, train, valid
         entry = Staged(tuple(matrices), tuple(medians))
-        self._retain(key, entry)
+        if not self.by_fold:
+            self._retain(key, entry)
         return entry
 
     def promote(self, base, index, family, purpose="admit"):
         """Give the active set independent lists so rebalancing cannot edit the host store."""
         key = index, metric_of(family)
-        entry = self.entries.get(key)
+        entry = self._lookup(key, len(base.folds), promotion=True)
+        build = self.trace.builder(self.build, purpose) if self.trace else self.build
         if entry is None:
-            self._record_build(key, len(base.folds))
-            build = self.trace.builder(self.build, purpose) if self.trace else self.build
             return build(index, family)
-        if self.trace:
-            self.trace.hits["promotion"] += 1
-        self.stats["admission_hits"] += 1
-        self.entries.move_to_end(key)
         folds = []
-        for fold, (train, valid) in zip(base.folds, entry.matrices, strict=True):
+        for j, (fold, pair) in enumerate(zip(base.folds, entry.matrices, strict=True)):
+            if pair is None:
+                # Build directly for the active set. Never use the one-fold
+                # builder's local fold ID, target transform or validation order.
+                fresh, = build(index, family, fold_index=j).folds
+                train, = fresh.train_distances
+                valid, = fresh.validation_train_distances
+            else:
+                train, valid = pair
             device = fold.y_train_transformed.device
             if train.device != device:
                 self.stats["h2d_bytes"] += train.nbytes

@@ -41,7 +41,7 @@ class ProjectTests(unittest.TestCase):
         for preset, digest in {
             "kite-1.0": "b9b5303e370d6c2900aa8b3f08d234e4c3628c338e931b0d0a0fd6a9f5ae6e7b",
             "kite-1.1": "c0ab235001e5b794ef043659423c160b09c21938fd19d679d51ae6acf4c4bf43",
-            "kite-1.2": "3866ac95576d9bbb6ecb0aa035ccaa27b42273ce2ec4faf8080984dcfe1d76de",
+            "kite-1.2": "c64298e2660c9ce7763d645f2d7fe833392dbadfc82196d6b7ea387bdb23f716",
         }.items():
             with self.subTest(preset=preset):
                 data = (ROOT / f"presets/{preset}.json").read_bytes()
@@ -55,15 +55,20 @@ class ProjectTests(unittest.TestCase):
         previous = generate(kite, "--preset", "kite-1.1")
         current = generate(kite)
         cache = current["search"]["g4_budget"]
-        self.assertEqual(cache["screening_cache_bytes"], 256 * 2**20)
+        self.assertEqual(cache["screening_cache_bytes"], 6 * 2**30)
         self.assertIs(cache["screening_cache_across_cycles"], True)
+        self.assertEqual(cache["screening_cache_policy"], "fixed")
         config = KRRConfig.from_mapping(current)
-        resized = config.with_overrides({"search.g4_budget.screening_cache_bytes": 64 * 2**20})
-        self.assertEqual(resized.spec.search.g4_budget.screening_cache_bytes, 64 * 2**20)
+        lru = config.with_overrides({"search.g4_budget.screening_cache_policy": "lru"})
+        self.assertEqual(lru.spec.search.g4_budget.screening_cache_policy, "lru")
+        self.assertNotIn("screening_cache_policy", lru.spec.search.g4_budget.model_dump())
+        resized = config.with_overrides({"search.g4_budget.screening_cache_bytes": 12 * 2**30})
+        self.assertEqual(resized.spec.search.g4_budget.screening_cache_bytes, 12 * 2**30)
         self.assertTrue(resized.spec.search.g4_budget.screening_cache_across_cycles)
+        self.assertEqual(resized.spec.search.g4_budget.screening_cache_policy, "fixed")
         admission = config.with_overrides({"search.g4_budget.screening_cache_across_cycles": False})
         self.assertFalse(admission.spec.search.g4_budget.screening_cache_across_cycles)
-        self.assertEqual(admission.spec.search.g4_budget.screening_cache_bytes, 256 * 2**20)
+        self.assertEqual(admission.spec.search.g4_budget.screening_cache_bytes, 6 * 2**30)
 
         disabled = config.with_overrides({"search.g4_budget.screening_cache_bytes": 0})
         self.assertFalse(disabled.spec.search.g4_budget.screening_cache_across_cycles)
