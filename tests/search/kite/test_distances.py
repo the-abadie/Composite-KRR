@@ -16,7 +16,7 @@ from tests import ROOT
 
 
 class ConfigurationTests(unittest.TestCase):
-    def test_fixed_policy_is_opt_in(self):
+    def test_configs_without_policy_preserve_lru(self):
         self.assertNotIn("screening_cache_policy", G4Budget().model_dump())
         with self.assertRaisesRegex(ValueError, "positive screening_cache_bytes"):
             G4Budget(screening_cache_policy="fixed")
@@ -223,11 +223,11 @@ class DistanceTests(unittest.TestCase):
                 ("off", {cap: 0}, 0, False),
                 ("admit", {across: False}, 6 * 2**30, False),
                 ("across", {}, 6 * 2**30, True),
-                ("stress", {cap: 21000}, 21000, True),
+                ("stress", {cap: 21000, policy: "lru"}, 21000, True),
                 # Three of four alternates fit. A retained winner can also be active next cycle.
-                ("fixed", {cap: 62208, policy: "fixed"}, 62208, True),
+                ("fixed", {cap: 62208}, 62208, True),
                 ("folds", {by_fold: True}, 6 * 2**30, True),
-                ("partial", {by_fold: True, cap: 7000}, 7000, True),
+                ("partial", {by_fold: True, cap: 7000, policy: "lru"}, 7000, True),
             ]:
                 out = root / label / "g4h20" / "seed_1"
                 cfg = preset.with_overrides({"output.directory": str(out), **options})
@@ -246,6 +246,8 @@ class DistanceTests(unittest.TestCase):
                 self.assertEqual(trace, reference)
                 self.assertGreater(len(screens), 1)
                 stats = [r["distances"] for r in screens]
+                expected_policy = options.get(policy, "fixed") if limit else "lru"
+                self.assertTrue(all(s.get("policy", "lru") == expected_policy for s in stats))
                 self.assertTrue(all(s["peak_bytes"] <= limit == s["limit_bytes"] for s in stats))
                 self.assertTrue(all(s["by_fold"] == options.get(by_fold, False) for s in stats))
                 costs = [r for r in events if r["event"] == "g4_screen_cost"]

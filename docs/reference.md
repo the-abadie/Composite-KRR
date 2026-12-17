@@ -21,8 +21,9 @@ model serialized with earlier import paths, use its recorded engine revision.
 
 ## Search controls and evidence
 
-**[KITE 1.2 standard](../presets/kite-1.2.json)** reuses staged screening
-distances across cycles with a 6 GiB host cap per search. It keeps
+**[KITE 1.2 standard](../presets/kite-1.2.json)** reuses the first screening
+geometries that fit in 6 GiB of host RAM per search across cycles and
+streams the rest. It keeps
 the [KITE 1.1](#kite-11-release) preprocessing, precision and search budget.
 See [cache options](#reusing-staged-g4-distances) to resize or disable it.
 
@@ -648,7 +649,10 @@ measure wall-time savings.
 #### Reusing staged G4 distances
 
 The `kite-1.2` template sets `search.g4_budget.screening_cache_bytes`
-to `6442450944` (6 GiB) and `screening_cache_across_cycles` to `true`.
+to `6442450944` (6 GiB), `screening_cache_across_cycles` to `true` and
+`screening_cache_policy` to `"fixed"`. Each search retains the first
+whole geometries that fit. It scores later misses in order without
+evicting those entries. A streamed geometry may need rebuilding at admission.
 A cache hit can avoid repeating fold preprocessing and distance construction.
 Admission copies the selected geometry into the active set. Subsequent
 screens reuse distances and fold medians while recomputing slopes at
@@ -661,12 +665,12 @@ the current incumbent. The store is released before any final rescore.
 | `--set search.g4_budget.screening_cache_bytes=3221225472` | Cap retained host distances at 3 GiB per search. |
 | `--set search.g4_budget.screening_cache_bytes=12884901888` | Test a 12 GiB cap per search on a larger working set. |
 | `--set search.g4_budget.screening_cache_by_fold=true` | Experimentally retain individual folds at the selected byte limit. |
-| `--set 'search.g4_budget.screening_cache_policy="fixed"'` | Keep the first entries that fit and stream the rest without evicting retained distances. |
+| `--set 'search.g4_budget.screening_cache_policy="lru"'` | Restore least-recently-used eviction when the cache fills. |
 | `--set search.g4_budget.screening_cache_bytes=0` | Disable both admission and cross-cycle reuse. |
 | `--set search.g4_budget.screening_cache_across_cycles=false` | Reuse through admission only, then drop the retained entries after each screen. |
 
 Use the same fields in JSON or pass overrides to `kite.py run`, `validate`
-or `resolve`. An explicit zero overrides both switches and the
+or `resolve`. An explicit zero disables reuse and the
 resolved configuration omits all inactive cache fields. Configurations that
 omit these fields, including the released 1.0 and 1.1 presets, keep reuse
 disabled. For a custom configuration, provide a positive byte limit to
@@ -680,19 +684,16 @@ preprocessing and precision are fixed for one search. Full-precision retries
 and the final refit bypass the store. The limit covers retained tensor
 payloads. It excludes the active set, the current streamed alternate, Python
 metadata, allocator overhead and solver workspaces. Entries larger than the
-limit bypass storage. By default the least recently used entries go first
-(`screening_cache_policy=lru`).
+limit bypass storage.
 
-For repeated scans that overflow the cache, try the experimental fixed
-policy at a matched limit. For example, append both overrides to a
-`kite.py run` command for a 3 GiB whole-geometry cache.
+Existing configurations with a positive cap and no policy continue to
+use least-recently-used eviction (LRU). To reproduce the 3 GiB LRU
+control from a new `kite-1.2` template, append both overrides.
 
 ```sh
---set search.g4_budget.screening_cache_bytes=3221225472 --set 'search.g4_budget.screening_cache_policy="fixed"'
+--set search.g4_budget.screening_cache_bytes=3221225472 --set 'search.g4_budget.screening_cache_policy="lru"'
 ```
 
-Each miss is still scored in order. An entry that fits the cap but exceeds
-the remaining space is used transiently. It may need rebuilding at admission.
 Fixed retention respects the same fold and lifetime settings as LRU.
 Its `distances` journal adds `policy="fixed"` and `bypassed` (skipped insertions
 due to occupied space, excluding oversized entries). Zero bytes disables
@@ -703,7 +704,7 @@ and median. A request reads all available folds before inserting any
 misses. Screening builds only missing folds. Admission builds missing
 folds directly for the active set and preserves the incumbent's split
 and target metadata. This can help when only part of a geometry fits.
-Scanning many descriptors may still evict every fold before reuse.
+With LRU, scanning many descriptors may still evict every fold before reuse.
 
 With reuse or `reporting.search_profile`, each fresh G4 `g3_screen` in
 `search_history.jsonl` includes `distances`. A build is a geometry request

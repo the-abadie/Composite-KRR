@@ -20,6 +20,14 @@ their previous behavior.
   1.87 GiB within a pair. Whole geometries remain the default. Set
   `search.g4_budget.screening_cache_bytes` to another byte limit or to
   zero to [disable reuse](docs/reference.md#reusing-staged-g4-distances).
+- The `kite-1.2` preset keeps the first whole geometries that fit and
+  streams later misses without eviction. In the [3 GiB overflow comparison](https://github.com/the-abadie/KITE/issues/10#issuecomment-7794648337)
+  at `57edfb6`, fixed retention saved 3.00% in search and 2.51% end to end
+  versus LRU. Both fell short of the 5% and 3% targets. All 12 pairs
+  finished faster with identical predictions and the same peak retained
+  bytes. This motivated adoption at the existing 6 GiB cap. All geometries
+  already fit at 6 GiB on that panel. Configurations with an explicit
+  cache limit and no policy keep LRU.
 - The [Tier 1 ADED comparison](https://github.com/the-abadie/KITE/issues/3#issuecomment-7786573296)
   at `e5e0ad1` included [#6](https://github.com/the-abadie/KITE/pull/6)
   and [#7](https://github.com/the-abadie/KITE/pull/7). Across cycles the

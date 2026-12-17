@@ -57,6 +57,7 @@
     "g4_budget": {
       "screening_cache_bytes": 6442450944,
       "screening_cache_across_cycles": true,
+      "screening_cache_policy": "fixed",
       "prune_trial_weights": true,
       "low_gain_stopping": true,
       "final_diagnostic_screen": false,
